@@ -1,0 +1,37 @@
+// Local 24 px line icons, kept in one place so controls share the same visual language.
+const strokes = {
+  home: '<rect x="3" y="3" width="7" height="7" rx="1.4"/><rect x="14" y="3" width="7" height="7" rx="1.4"/><rect x="3" y="14" width="7" height="7" rx="1.4"/><rect x="14" y="14" width="7" height="7" rx="1.4"/>',
+  door: '<path d="M3 21h18M5 21V4a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v17M15 12h.01"/>',
+  calendar: '<rect x="3" y="5" width="18" height="16" rx="2.5"/><path d="M7 3v4m10-4v4M3 10h18m-13 5h.1m4 0h.1m4 0h.1"/>',
+  history: '<path d="M3 11a9 9 0 1 1 2 7M3 5v6h5m4-4v5l3 2"/>',
+  users: '<circle cx="9" cy="8" r="3.8"/><path d="M2 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M16 4a4 4 0 0 1 0 8m2 3q4 1 4 6"/>',
+  wifi: '<path d="M2 8q10-9 20 0M5 12q7-6.5 14 0M8.5 16q3.5-3 7 0"/><circle cx="12" cy="19" r="1"/>',
+  palette: '<path d="M12 3a9 9 0 1 0 0 18c3 0 1-3 2-5s7 1 7-5a9 9 0 0 0-9-8Z"/><circle cx="7" cy="12" r=".8"/><circle cx="10" cy="8" r=".8"/><circle cx="15" cy="8" r=".8"/>',
+  logout: '<path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5M9 12h12m-5-5 5 5-5 5"/>',
+  flask: '<path d="M9 3h6m-5 0v6l-6 9q-1 3 2 3h12q3 0 2-3l-6-9V3M8 13h8"/>',
+  bell: '<path d="M6 9a6 6 0 1 1 12 0q0 5 2 7v1H4v-1q2-2 2-7Zm4 11q2 2 4 0"/>',
+  plus: '<path d="M5 12h14M12 5v14"/>',
+  bolt: '<path d="M14 2 4 14h7l-1 8 10-12h-7Z"/>',
+  power: '<path d="M6 5a9 9 0 1 0 12 0M12 2v10"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  building: '<path d="M4 21V5l11-2v18m0-13h5v13M2 21h20M8 9h.1m3.9-1h.1M8 13h.1m3.9-1h.1M9 21v-4h2v4"/>',
+  next: '<path d="m10 6 6 6-6 6"/>',
+  arrow: '<path d="M4 12h16m-6-6 6 6-6 6"/>',
+  grid: '<path stroke-width="4" d="M5 5h.01M12 5h.01M19 5h.01M5 12h.01M12 12h.01M19 12h.01M5 19h.01M12 19h.01M19 19h.01"/>',
+  list: '<path d="M8 5h13M8 12h13M8 19h13M3 5h.1M3 12h.1M3 19h.1"/>',
+  search: '<circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/>',
+  x: '<path d="M6 6l12 12M6 18 18 6"/>',
+  check: '<path d="m4 12 5 5L20 6"/>',
+  menu: '<path d="M3 6h18M3 12h18M3 18h18"/>',
+  edit: '<path d="m4 16 12-12a3 3 0 0 1 4 4L8 20l-5 1ZM14 6l4 4"/>',
+  eye: '<path d="M2 12q10-16 20 0-10 16-20 0Z"/><circle cx="12" cy="12" r="3"/>',
+  hide: '<path d="M2 12q10-16 20 0-10 16-20 0ZM3 3l18 18"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.1"/>',
+  key: '<circle cx="16" cy="8" r="6"/><path d="m12 12-9 9v-5l6-6m6-2h.1"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/>',
+  moon: '<path d="M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z"/>',
+  system: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4m-5 0h10"/>',
+};
+function icon(name, size = 20) {
+  return `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">${strokes[name]}</svg>`;
+}

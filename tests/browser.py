@@ -1,0 +1,120 @@
+"""Browser regression with isolated, synthetic tenants. Run from the repository root."""
+import os
+import secrets
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright, expect
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import storage
+
+
+def exercise(browser, url, password):
+    errors = []
+    page = browser.new_page(viewport={"width": 1440, "height": 1000}, locale="id-ID")
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.set_default_timeout(7000)
+
+    def click(key):
+        page.locator('[data-action="' + key + '"]:visible').first.click()
+
+    def shot(name):
+        page.screenshot(path=f"previews/{name}.png", animations="disabled", full_page=True)
+
+    page.goto(url)
+    expect(page.locator("#loginForm")).to_be_visible()
+    shot("login")
+    page.fill("[name=username]", "admin")
+    page.fill("[name=password]", password)
+    page.click("#loginForm .primary")
+    expect(page.locator(".cell.empty")).to_have_count(60)
+    click("simulation")
+    click("loadSamples")
+    expect(page.locator(".cell.active")).to_have_count(44)
+    expect(page.locator("#toast")).to_be_hidden(timeout=6000)
+    shot("ringkasan")
+    page.click('.cell[data-id="8"]')
+    shot("detail")
+    click("extend")
+    click("paid")
+    expect(page.locator('.cell.active[data-id="8"]')).to_be_visible()
+    page.click('.cell[data-id="6"]')
+    page.fill("[name=tenant]", "Uji Penghuni")
+    page.fill("[name=grace]", "0")
+    page.click("#leaseForm .primary")
+    expect(page.locator('.cell.off[data-id="6"]')).to_be_visible()
+    click("clearSamples")
+    click("clearConfirmed")
+    expect(page.locator(".cell.empty")).to_have_count(59)
+    page.click('[data-action=nav][data-id=rooms]')
+    page.fill("#search", "Uji Penghuni")
+    expect(page.locator("tbody tr")).to_have_count(1)
+    page.click("tbody tr button")
+    click("end")
+    click("vacate")
+    page.click('[data-action=nav][data-id=home]')
+    expect(page.locator(".cell.empty")).to_have_count(60)
+    click("simulation")
+    click("loadSamples")
+    expect(page.locator(".cell.active")).to_have_count(44)
+    click("theme")
+    page.click('[data-action=mode][data-id=dark]')
+    page.click('[data-action=palette][data-id=indigo]')
+    click("saveTheme")
+    expect(page.locator("#toast")).to_be_hidden(timeout=6000)
+    page.reload()
+    expect(page.locator("html")).to_have_attribute("data-mode", "dark")
+    expect(page.locator("html")).to_have_attribute("data-palette", "indigo")
+    shot("gelap")
+    for width in (1280, 1024, 768, 390, 360):
+        page.set_viewport_size({"width":width, "height":860})
+        expect(page.locator(".cell")).to_have_count(60)
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth"), width
+        if width == 390:
+            shot("ponsel")
+    click("menu")
+    page.click('[data-action=nav][data-id=mqtt]')
+    expect(page.locator("#brokerForm")).to_be_visible()
+    click("menu")
+    click("logout")
+    expect(page.locator("#loginForm")).to_be_visible()
+    assert not errors, errors
+    print("Desktop, ponsel, simulasi, transaksi, tema, pencarian dan keluar lulus.")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as folder:
+        storage.ROOT = Path(folder)
+        password = secrets.token_urlsafe(18)
+        storage.init(password)
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = str(sock.getsockname()[1])
+        env = dict(os.environ, AYUKOST_DATA=folder, AYUKOST_HOSTS="127.0.0.1", AYUKOST_HTTPS="0")
+        server = subprocess.Popen([sys.executable, "-m", "uvicorn", "app:app", "--host", "127.0.0.1",
+                                   "--port", port, "--no-proxy-headers"], env=env)
+        url = "http://127.0.0.1:" + port
+        try:
+            for _ in range(50):
+                if server.poll() is not None:
+                    raise RuntimeError("Server uji gagal")
+                try:
+                    urllib.request.urlopen(url + "/api/health", timeout=1).close()
+                    break
+                except OSError:
+                    time.sleep(0.15)
+            with sync_playwright() as p:
+                browser = p.chromium.launch()
+                try:
+                    exercise(browser, url, password)
+                finally:
+                    browser.close()
+        finally:
+            server.terminate()
+            server.wait(timeout=10)
