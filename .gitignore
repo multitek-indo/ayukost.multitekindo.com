@@ -9,3 +9,5 @@ data/
 *.log
 .pytest_cache/
 previews/
+firmware/src/secrets.h
+.pio/

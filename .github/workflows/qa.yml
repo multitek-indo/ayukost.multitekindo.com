@@ -103,3 +103,17 @@ jobs:
       - run: |
           python -m pip install pexpect
           python tests/upgrade.py
+  esp32-bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: |
+          python -m pip install platformio
+          cp firmware/src/secrets.example.h firmware/src/secrets.h
+          pio run --project-dir firmware
