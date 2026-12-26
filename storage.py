@@ -95,15 +95,53 @@ def sync(con, day):
     for row in con.execute("SELECT * FROM rooms WHERE start IS NOT NULL").fetchall():
         state = details(row, day)["state"]
         if state != row["last_state"]:
-            action = {"grace": "Masa kompensasi dimulai", "off": "Listrik terputus sesuai jadwal",
-                      "active": "Listrik aktif sesuai jadwal", "planned": "Menunggu tanggal masuk"}
+            action = {"grace": "Masa kompensasi dimulai", "off": "Target terputus sesuai jadwal",
+                      "active": "Target aktif sesuai jadwal", "planned": "Menunggu tanggal masuk"}
             log(con, "Sistem", action[state], row["id"])
             con.execute("UPDATE rooms SET last_state=?,version=version+1 WHERE id=?", (state, row["id"]))
+
+
+def migrate():
+    """Add fields in place to legacy installations. An old saved broker stays paused."""
+    with db(True) as con:
+        for table, name, sql_type in [
+            ("users", "reset_until", "INTEGER DEFAULT 0"),
+            ("users", "reset_digest", "TEXT"),
+            ("broker", "active", "INTEGER DEFAULT 0"),
+            ("broker", "revision", "INTEGER DEFAULT 0"),
+        ]:
+            if name not in {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}:
+                con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}")
+        con.execute("""CREATE TABLE IF NOT EXISTS reset_config (
+            id INTEGER PRIMARY KEY CHECK(id=1), password TEXT NOT NULL)""")
+        con.execute("""CREATE TABLE IF NOT EXISTS devices (
+            room INTEGER PRIMARY KEY REFERENCES rooms(id), automatic INTEGER DEFAULT 0,
+            host TEXT DEFAULT '', port INTEGER DEFAULT 8883, username TEXT DEFAULT '',
+            secret BLOB, tls INTEGER DEFAULT 1, revision INTEGER DEFAULT 0)""")
+        con.execute("INSERT OR IGNORE INTO devices(room) SELECT id FROM rooms")
+        if con.execute("SELECT count(*) FROM devices").fetchone()[0] != ROOM_COUNT:
+            raise RuntimeError("Jumlah perangkat tidak sesuai dengan kamar")
+
+
+def set_reset_default(password):
+    if not 12 <= len(password) <= 128:
+        raise ValueError("Panjang kata sandi reset harus 12–128 karakter.")
+    hashed = password_hash(password)
+    with db(True) as con:
+        con.execute("INSERT OR REPLACE INTO reset_config VALUES(1,?)", (hashed,))
+        con.execute("UPDATE users SET reset_until=1,reset_digest=NULL WHERE reset_until>0")
 
 
 if __name__ == "__main__":
     import getpass
     import sys
+    if sys.argv[1:] == ["reset-default"]:
+        temporary = getpass.getpass("Password sementara untuk reset pengguna: ")
+        if temporary != getpass.getpass("Ulangi password sementara: "):
+            sys.exit("Kata sandi tidak sama.")
+        migrate()
+        set_reset_default(temporary)
+        sys.exit(0)
     if sys.argv[1:] != ["init"]:
         sys.exit("Gunakan python storage.py init")
     pwd = getpass.getpass("Kata sandi awal admin (12–128 karakter): ")

@@ -1,5 +1,7 @@
 import asyncio
 import logging
+import hmac
+from ipaddress import ip_address
 import os
 import secrets
 import sqlite3
@@ -18,6 +20,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 import samples
+from mqtt_service import Bridge, read_config
+from storage import migrate
 from billing import details, today
 from storage import cipher, db, digest, log, matches, password_hash, sync
 
@@ -47,11 +51,16 @@ async def tick():
 @asynccontextmanager
 async def lifespan(app):
     cipher()
+    migrate()
     reconcile()
+    app.state.bridge = Bridge()
+    mqtt = asyncio.create_task(app.state.bridge.run())
     task = asyncio.create_task(tick())
     try:
         yield
     finally:
+        mqtt.cancel()
+        await asyncio.gather(mqtt, return_exceptions=True)
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
@@ -111,6 +120,17 @@ class Password(Payload):
     new: str = Field(min_length=12, max_length=128)
 
 
+class ResetLogin(Credentials):
+    code: str = Field(min_length=8, max_length=8)
+    new: str = Field(min_length=12, max_length=128)
+
+
+class Automation(Payload):
+    automatic: bool
+    version: int = Field(ge=0, strict=True)
+    target: bool
+
+
 class Version(Payload):
     version: int = Field(ge=0, strict=True)
 
@@ -147,7 +167,7 @@ def me(user):
 def authorized(req, *, write=False, admin=False):
     with db(write) as con:
         user = con.execute("""SELECT users.* FROM users JOIN sessions ON name=username
-                              WHERE enabled=1 AND token=? AND expires>?""",
+                              WHERE enabled=1 AND reset_until=0 AND token=? AND expires>?""",
                            (digest(req.cookies.get(COOKIE, "")), int(time.time()))).fetchone()
         if not user:
             raise HTTPException(401, "Silakan masuk kembali.")
@@ -182,7 +202,16 @@ def health():
     with db() as con:
         if con.execute("SELECT count(*) FROM rooms").fetchone()[0] != 60:
             raise HTTPException(503, "Periksa database.")
-    return {"service": "ayukost", "mode": "simulation"}
+        mode = service_mode(con)
+    return {"service": "ayukost", "mode": mode, "release": "mqtt-1"}
+
+
+def service_mode(con):
+    if con.execute("SELECT 1 FROM devices WHERE automatic=1").fetchone():
+        return "auto"
+    if con.execute("SELECT 1 FROM broker WHERE active=1 UNION SELECT 1 FROM devices WHERE host!=''").fetchone():
+        return "monitor"
+    return "simulation"
 
 
 @app.post("/api/login")
@@ -190,12 +219,20 @@ def login(data: Credentials, response: Response, req: Request):
     attempt = throttle()
     with db() as con:
         user = con.execute("SELECT * FROM users WHERE name=?", (data.username.lower(),)).fetchone()
-    valid = matches(data.password, user["password"] if user else "00" * 16 + "." + "00" * 64)
+        reset = con.execute("SELECT password FROM reset_config").fetchone()
+    temporary = user and user["reset_until"] > 0
+    check = reset if temporary else user
+    valid = matches(data.password, check["password"] if check else "00" * 16 + "." + "00" * 64)
     if not user or not valid or not user["enabled"]:
         raise HTTPException(401, "Nama pengguna atau kata sandi salah, atau akun nonaktif.")
+    if temporary:
+        if user["reset_until"] <= time.time():
+            raise HTTPException(401, "Masa reset berakhir. Hubungi super admin.")
+        forget_attempt(attempt)
+        return {"reset_required": True}
     token = secrets.token_urlsafe(32)
     with db(True) as con:
-        current = con.execute("SELECT * FROM users WHERE name=? AND enabled=1 AND password=?",
+        current = con.execute("SELECT * FROM users WHERE name=? AND enabled=1 AND reset_until=0 AND password=?",
                               (user["name"], user["password"])).fetchone()
         if not current:
             raise HTTPException(401, "Akun berubah. Silakan masuk kembali.")
@@ -205,6 +242,47 @@ def login(data: Credentials, response: Response, req: Request):
     forget_attempt(attempt)
     response.set_cookie(COOKIE, token, max_age=LIFETIME, httponly=True, secure=SECURE, samesite="strict")
     return me(current)
+
+
+@app.post("/api/users/{name}/reset")
+def reset_user(name: str, req: Request):
+    code = secrets.token_hex(4).upper()
+    until = int(time.time()) + 900
+    with authorized(req, write=True, admin=True) as (con, user):
+        if not con.execute("SELECT 1 FROM reset_config").fetchone():
+            raise HTTPException(409, "Atur password sementara di VPS dengan storage.py reset-default.")
+        if not con.execute("""UPDATE users SET password=?,reset_until=?,reset_digest=?
+            WHERE name=? AND enabled=1 AND admin=0""",
+            (password_hash(secrets.token_urlsafe(32)), until, digest(code), name)).rowcount:
+            raise HTTPException(400, "Hanya pengelola aktif yang dapat direset.")
+        con.execute("DELETE FROM sessions WHERE username=?", (name,))
+        log(con, user["name"], "Mereset kata sandi pengelola " + name)
+    return {"code": code, "until": until}
+
+
+@app.post("/api/complete-reset")
+def complete_reset(data: ResetLogin):
+    attempt = throttle()
+    name = data.username.lower()
+    with db() as con:
+        row = con.execute("""SELECT reset_until,reset_digest,c.password FROM users u
+            CROSS JOIN reset_config c WHERE name=? AND admin=0 AND enabled=1""", (name,)).fetchone()
+    if (not row or row["reset_until"] <= time.time()
+            or not hmac.compare_digest(row["reset_digest"] or "", digest(data.code.upper()))
+            or not matches(data.password, row["password"])):
+        raise HTTPException(400, "Kode atau password sementara salah atau kedaluwarsa.")
+    if data.new == data.password:
+        raise HTTPException(400, "Gunakan password pribadi yang berbeda.")
+    hashed = password_hash(data.new)
+    with db(True) as con:
+        if not con.execute("""UPDATE users SET password=?,reset_until=0,reset_digest=NULL
+            WHERE name=? AND enabled=1 AND admin=0 AND reset_digest=? AND reset_until>?""",
+            (hashed, name, row["reset_digest"], int(time.time()))).rowcount:
+            raise HTTPException(409, "Reset telah berubah atau kedaluwarsa.")
+        con.execute("DELETE FROM sessions WHERE username=?", (name,))
+        log(con, name, "Menyelesaikan reset kata sandi")
+    forget_attempt(attempt)
+    return {}
 
 
 @app.post("/api/logout")
@@ -247,7 +325,14 @@ def dashboard(req: Request):
         events = [dict(row) for row in con.execute(
             "SELECT * FROM events WHERE ? OR room IS NOT NULL ORDER BY id DESC LIMIT 5",
             (user["admin"],))]
-        return dict(user=me(user), today=day, now=int(time.time()), rooms=rooms, events=events)
+        mode = service_mode(con)
+        if mode != "simulation":
+            _, units = read_config(con)
+            for room, unit in zip(rooms, units):
+                status = req.app.state.bridge.status(unit)
+                room["device"] = dict(automatic=unit["automatic"], online=status["online"],
+                                      reported=status["reported"], kind=status["kind"])
+        return dict(user=me(user), today=day, now=int(time.time()), rooms=rooms, events=events, mode=mode)
 
 
 @app.get("/api/events")
@@ -314,6 +399,8 @@ def end(number: int, data: Version, req: Request):
 def sample_rooms(action: Literal["load", "clear"], req: Request):
     with authorized(req, write=True, admin=True) as (con, user):
         if action == "load":
+            if service_mode(con) == "auto":
+                raise HTTPException(409, "Hentikan semua mode otomatis sebelum memuat contoh.")
             if not samples.load(con, today(), user["name"]):
                 raise HTTPException(409, "Data contoh hanya dapat dimuat saat semua kamar kosong.")
         else:
@@ -326,7 +413,7 @@ def sample_rooms(action: Literal["load", "clear"], req: Request):
 @app.get("/api/users")
 def users(req: Request):
     with authorized(req, admin=True) as (con, _):
-        return [dict(row) for row in con.execute("SELECT name,enabled,admin FROM users ORDER BY admin DESC,name")]
+        return [dict(row) for row in con.execute("SELECT name,enabled,admin,reset_until FROM users ORDER BY admin DESC,name")]
 
 
 @app.post("/api/users")
@@ -359,32 +446,103 @@ def access(name: str, data: Access, req: Request):
 @app.get("/api/mqtt")
 def broker(req: Request):
     with authorized(req, admin=True) as (con, _):
-        return dict(con.execute("SELECT host,port,username,tls,secret IS NOT NULL AS saved FROM broker").fetchone())
+        main, units = read_config(con)
+        return dict(host=main["host"], port=main["port"], username=main["username"],
+                    tls=bool(main["tls"]), saved=bool(main["secret"]), active=bool(main["active"]),
+                    devices=[req.app.state.bridge.public_unit(u) for u in units])
+
+
+def broker_secret(data, current):
+    if not data.tls:
+        try:
+            local = ip_address(data.host).is_loopback
+        except ValueError:
+            local = False
+        if not local:
+            raise HTTPException(400, "Gunakan TLS untuk broker di luar loopback VPS.")
+    if data.password and not data.username:
+        raise HTTPException(400, "Isi username untuk autentikasi MQTT.")
+    if data.password:
+        return cipher().encrypt(data.password.encode())
+    if current["secret"] and not all(current[k] == getattr(data, k)
+                                     for k in ("host", "port", "username", "tls")):
+        raise HTTPException(400, "Masukkan ulang password saat mengubah tujuan atau hapus konfigurasi.")
+    return current["secret"]
 
 
 @app.put("/api/mqtt")
 def save_broker(data: Broker, req: Request):
     with authorized(req, write=True, admin=True) as (con, user):
-        current = con.execute("SELECT * FROM broker").fetchone()
-        if not data.tls and data.password:
-            raise HTTPException(400, "Aktifkan TLS untuk menyimpan kata sandi.")
-        secret = cipher().encrypt(data.password.encode()) if data.password else None
-        same = all(current[k] == getattr(data, k) for k in ("host", "port", "username", "tls"))
-        if not secret and current["secret"]:
-            if not same:
-                raise HTTPException(400, "Isi ulang kata sandi saat tujuan berubah atau hapus konfigurasi lama.")
-            secret = current["secret"]
-        con.execute("UPDATE broker SET host=?,port=?,username=?,tls=?,secret=?",
+        secret = broker_secret(data, con.execute("SELECT * FROM broker").fetchone())
+        con.execute("""UPDATE broker SET host=?,port=?,username=?,tls=?,secret=?,
+                       active=1,revision=revision+1""",
                     (data.host, data.port, data.username, int(data.tls), secret))
-        log(con, user["name"], "Menyimpan konfigurasi MQTT")
+        con.execute("UPDATE devices SET automatic=0 WHERE host=''")
+        log(con, user["name"], "Menghubungkan broker utama dalam mode pantau")
     return {}
 
 
 @app.delete("/api/mqtt")
 def clear_broker(req: Request):
     with authorized(req, write=True, admin=True) as (con, user):
-        con.execute("INSERT OR REPLACE INTO broker(id) VALUES(1)")
-        log(con, user["name"], "Menghapus konfigurasi MQTT")
+        con.execute("""UPDATE broker SET host='',port=8883,username='',tls=1,secret=NULL,
+                       active=0,revision=revision+1""")
+        con.execute("UPDATE devices SET automatic=0 WHERE host=''")
+        log(con, user["name"], "Menghapus broker utama")
+    return {}
+
+
+def get_device(con, number):
+    device = con.execute("SELECT * FROM devices WHERE room=?", (number,)).fetchone()
+    if not device:
+        raise HTTPException(404, "Kamar tidak ditemukan.")
+    return device
+
+
+@app.put("/api/mqtt/{number}")
+def custom_profile(number: int, data: Broker, req: Request):
+    with authorized(req, write=True, admin=True) as (con, user):
+        secret = broker_secret(data, get_device(con, number))
+        con.execute("""UPDATE devices SET host=?,port=?,username=?,tls=?,secret=?,automatic=0,
+                       revision=revision+1 WHERE room=?""",
+                    (data.host, data.port, data.username, data.tls, secret, number))
+        log(con, user["name"], f"Mengatur profil MQTT khusus kamar {number:02d}")
+    return {}
+
+
+@app.delete("/api/mqtt/{number}")
+def inherit_profile(number: int, req: Request):
+    with authorized(req, write=True, admin=True) as (con, user):
+        get_device(con, number)
+        con.execute("""UPDATE devices SET host='',port=8883,username='',tls=1,secret=NULL,
+                       automatic=0,revision=revision+1 WHERE room=?""", (number,))
+        log(con, user["name"], f"Kamar {number:02d} kembali memakai broker utama")
+    return {}
+
+
+@app.post("/api/mqtt/{number}/test")
+def probe(number: int, req: Request):
+    with authorized(req, admin=True) as (con, _):
+        get_device(con, number)
+        unit = read_config(con)[1][number - 1]
+        if not req.app.state.bridge.status(unit)["connected"]:
+            raise HTTPException(409, "Broker belum terhubung. Tunggu atau periksa konfigurasi.")
+        req.app.state.bridge.probes.add(number)
+    return {"queued": True}
+
+
+@app.put("/api/mqtt/{number}/mode")
+def automation(number: int, data: Automation, req: Request):
+    with authorized(req, write=True, admin=True) as (con, user):
+        get_device(con, number)
+        u = read_config(con)[1][number - 1]
+        if data.automatic:
+            if u["sample"] or not req.app.state.bridge.status(u)["online"]:
+                raise HTTPException(409, "Perlu perangkat online dan kamar tanpa data contoh.")
+            if u["version"] != data.version or u["target"] != data.target:
+                raise HTTPException(409, "Jadwal berubah. Periksa kembali target kamar.")
+        con.execute("UPDATE devices SET automatic=? WHERE room=?", (data.automatic, number))
+        log(con, user["name"], f"Kamar {number:02d} · MQTT " + ("otomatis" if data.automatic else "pantau"))
     return {}
 
 
