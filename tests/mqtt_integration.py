@@ -92,7 +92,7 @@ async def exercise(port, password, admin):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(dir=os.getenv("MQTT_TEST_DIR")) as tmp:
         base = Path(tmp)
         storage.ROOT = base / "database"
         admin, secret = secrets.token_hex(20), secrets.token_hex(18)
