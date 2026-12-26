@@ -198,3 +198,76 @@ class API(unittest.TestCase):
         self.http.post("/api/samples/clear",json={})
         self.assertEqual(self.state()["rooms"][5]["tenant"],"Uji")
         self.assertEqual(self.http.post("/api/samples/load",json={}).status_code,409)
+
+    def test_reset_revokes_sessions_and_requires_private_code(self):
+        temporary, old, new = [secrets.token_hex(12) for _ in range(3)]
+        storage.set_reset_default(temporary)
+        self.http.post("/api/users", json=dict(username="user01",password=old))
+        admin_cookie = self.http.cookies.get(app.COOKIE)
+        self.http.cookies.clear()
+        self.login("user01", old)
+        worker_cookie = self.http.cookies.get(app.COOKIE)
+        self.assertEqual(self.http.post("/api/users/user01/reset",json={}).status_code,403)
+        def set_session(token):
+            self.http.cookies.clear()
+            self.http.cookies.set(app.COOKIE,token)
+        set_session(admin_cookie)
+        self.assertEqual(self.http.post("/api/users/admin/reset",json={}).status_code,400)
+        reset = self.http.post("/api/users/user01/reset",json={}).json()
+        self.assertEqual(len(reset["code"]),8)
+        self.assertNotIn(reset["code"], self.http.get("/api/events").text)
+        set_session(worker_cookie)
+        self.assertEqual(self.http.get("/api/dashboard").status_code,401)
+        self.http.cookies.clear()
+        self.assertEqual(self.http.post("/api/login",json=dict(username="user01",password=old)).status_code,401)
+        self.assertEqual(self.login("user01",temporary),{"reset_required":True})
+        self.assertEqual(self.http.get("/api/dashboard").status_code,401)
+        payload=dict(username="user01",password=temporary,code=reset["code"],new=new)
+        self.assertEqual(self.http.post("/api/complete-reset",json={**payload,"code":"XXXXXXXX"}).status_code,400)
+        self.assertEqual(self.http.post("/api/complete-reset",json=payload).status_code,200)
+        self.assertEqual(self.http.post("/api/complete-reset",json=payload).status_code,400)
+        self.assertFalse(self.login("user01",new)["admin"])
+
+    def test_reset_expired_and_ordinary_access(self):
+        temporary=secrets.token_hex(12)
+        storage.set_reset_default(temporary)
+        self.http.post("/api/users",json=dict(username="user02",password=secrets.token_hex(15)))
+        self.http.post("/api/users/user02/reset",json={})
+        with storage.db(True) as con:
+            con.execute("UPDATE users SET reset_until=1 WHERE name='user02'")
+        self.assertEqual(self.http.post("/api/login",json=dict(username="user02",password=temporary)).status_code,401)
+
+    def test_profiles_and_interlocks(self):
+        storage.migrate()
+        profiles=self.http.get("/api/mqtt").json()["devices"]
+        self.assertEqual(len(profiles),60)
+        for key in ("room","device","cmd","state"):
+            self.assertEqual(len({r[key] for r in profiles}),60)
+        self.assertFalse(any(d["connected"] for d in profiles))
+        profile=dict(host="broker.example",port=8883,tls=True,username="u",password=secrets.token_hex(16))
+        self.assertEqual(self.http.put("/api/mqtt/1",json=profile).status_code,200)
+        config=self.http.get("/api/mqtt")
+        self.assertNotIn(profile["password"],config.text)
+        rows=config.json()["devices"]
+        self.assertTrue(rows[0]["custom"])
+        self.assertFalse(rows[-1]["configured"])
+        self.assertEqual(self.http.put("/api/mqtt/61",json=profile).status_code,404)
+        self.assertEqual(self.http.put("/api/mqtt/1/mode",json=dict(automatic=True,version=0,target=False)).status_code,409)
+        self.assertEqual(self.http.put("/api/mqtt/2",json={**profile,"tls":False}).status_code,400)
+        self.assertEqual(self.http.request("DELETE","/api/mqtt/1",json={}).status_code,200)
+
+    def test_mqtt_wrong_or_stale_response(self):
+        import json
+        import mqtt_service
+        d=mqtt_service.Device(1)
+        message=json.loads(d.packet(True))
+        reply={**message,"kind":"bench"}
+        for update in ({"room":2},{"device":"other"},{"id":"old"},{"on":"false"},{"op":"ping"}):
+            self.assertFalse(d.accept(json.dumps({**reply,**update})))
+        self.assertFalse(d.accept(json.dumps(reply),True))
+        self.assertTrue(d.accept(json.dumps(reply)))
+        self.assertFalse(d.accept(json.dumps(reply)))
+        self.assertTrue(d.reported and d.ack)
+        d.packet(False)
+        d.due=0
+        self.assertFalse(d.accept(json.dumps({**d.pending,"kind":"bench"})))

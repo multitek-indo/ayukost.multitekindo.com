@@ -1,5 +1,5 @@
 [Unit]
-Description=AyuKost | simulasi manajemen kamar
+Description=AyuKost | manajemen kamar dan MQTT
 After=local-fs.target
 StartLimitIntervalSec=90
 StartLimitBurst=3
@@ -25,7 +25,7 @@ PrivateDevices=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
-RestrictAddressFamilies=AF_UNIX AF_INET
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 RestrictSUIDSGID=yes
 CapabilityBoundingSet=
 CPUQuota=40%

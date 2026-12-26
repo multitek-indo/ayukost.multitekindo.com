@@ -54,6 +54,7 @@ function signedOut() {
   ticket++;
   if (dialog.open) dialog.close();
   data = null;
+  mqttData = null;
   $('#login').hidden = false;
   $('#shell').hidden = true;
   $('aside').classList.remove('open');
@@ -90,6 +91,7 @@ function clock() {
 }
 function nav() {
   const admin = data.user.admin;
+  $('.sim').innerHTML=icon(data.mode==='simulation'?'flask':'wifi',16)+({simulation:'Simulasi',monitor:'Pantau',auto:'Otomatis'})[data.mode];
   const link = key => `<button ${action('nav',key)} ${key===page?'aria-current="page"':''}>
     ${icon(pages[key][1])}${pages[key][0]}</button>`;
   $('#nav').innerHTML = `<small>Menu utama</small>${['home','rooms','schedule','logs'].map(link).join('')}
@@ -117,9 +119,9 @@ function stats() {
       <span class="amount">${occupied}<small> / 60</small></span>
       <small>${count('empty')} kosong${count('planned')?' · '+count('planned')+' terjadwal':''}</small>
     </button>
-    ${metric('active','Listrik menyala',on,'Termasuk '+count('grace')+' kompensasi')}
-    ${metric('grace','Kompensasi',count('grace'),tomorrow ? tomorrow+' berakhir besok':'Listrik masih menyala')}
-    ${metric('off','Listrik terputus',count('off'),count('off')?'Menunggu pembayaran':'Tidak ada tunggakan')}
+    ${metric('active','Target menyala',on,'Termasuk '+count('grace')+' kompensasi')}
+    ${metric('grace','Kompensasi',count('grace'),tomorrow ? tomorrow+' berakhir besok':'Target masih ON')}
+    ${metric('off','Target terputus',count('off'),count('off')?'Menunggu pembayaran':'Tidak ada tunggakan')}
   </section>`;
 }
 function alertList(limit) {
@@ -193,11 +195,11 @@ function dashboard() {
 function roomPage() {
   const schedule = page==='schedule';
   const options = {...Object.fromEntries(Object.entries(states).map(([k,v])=>[k,v[0]])),
-    on:'Listrik menyala', occupied:'Terisi',alert:'Perlu perhatian'};
+    on:'Target menyala', occupied:'Terisi',alert:'Perlu perhatian'};
   if (schedule) delete options.empty;
   return `<section class="panel spacious">
     <div class="panelTitle"><h2>${schedule?'Urutan tanggal putus':'60 kamar · 900 VA per kamar'}</h2>${schedule?'':viewToggle()}</div>
-    ${schedule?'<p>Jadwal simulasi berlaku pukul 00.00 WIB. Pilih kamar untuk mengatur periode atau kompensasi.</p>':''}
+    ${schedule?'<p>Jadwal berlaku pukul 00.00 WIB. Pilih kamar untuk mengatur periode atau kompensasi.</p>':''}
     <div class="filters"><label class="search">${icon('search',18)}<input aria-label="Cari kamar atau penghuni" type="search" id="search" placeholder="Cari kamar atau penghuni" value="${esc(query)}"></label>
       <select aria-label="Filter status" id="filter"><option value="">Semua status</option>
       ${Object.entries(options).map(([k,v])=>`<option value="${k}" ${selected(k===filter)}>${v}</option>`).join('')}</select></div>
@@ -215,23 +217,9 @@ function usersPage(list) {
     <button class="primary" ${action('newUser')}>${icon('plus',17)}Tambah pengguna</button></div>
     <p>Pengelola dapat mengatur sewa dan pembayaran. Pengaturan MQTT dan akun pengguna hanya untuk super admin.</p>
     ${list.map(u=>`<div class="user"><span class="avatar">${esc(u.name[0].toUpperCase())}</span>
-      <span><strong>${esc(u.name)}</strong><small>${u.admin?'Super admin':'Pengelola'} · ${u.enabled?'Aktif':'Nonaktif'}</small></span>
+      <span><strong>${esc(u.name)}</strong><small>${u.admin?'Super admin':'Pengelola'} · ${u.enabled?'Aktif':'Nonaktif'}${u.reset_until?(u.reset_until*1000>Date.now()+offset?' · Perlu ganti password':' · Reset kedaluwarsa'):''}</small></span>
+      ${!u.admin&&u.enabled?`<button class="secondary" ${action('resetUser',esc(u.name))}>${icon('key',16)}Reset password</button>`:''}
       ${u.admin?'':`<button class="secondary" ${action(u.enabled?'disable':'enable',esc(u.name))}>${u.enabled?'Nonaktifkan':'Aktifkan'}</button>`}</div>`).join('')}</section>`;
-}
-function mqttPage(b) {
-  return `<section class="panel spacious narrow"><div class="panelTitle"><h2>Broker MQTT</h2><span class="badge planned">Simulasi</span></div>
-    <p>Konfigurasi disimpan untuk tahap integrasi ESP32. Belum ada koneksi atau pengiriman perintah ke broker.</p>
-    <form id="brokerForm"><div class="pair">
-    <label>Host atau alamat IP<input required name="host" value="${esc(b.host)}" maxlength="253" placeholder="mqtt.example.com"></label>
-    <label>Port<input required type="number" name="port" min="1" max="65535" value="${b.port}"></label></div>
-    <label>Nama pengguna MQTT<input name="username" autocomplete="off" maxlength="128" value="${esc(b.username)}"></label>
-    <label>Kata sandi MQTT<input type="password" name="password" autocomplete="new-password" maxlength="512"
-      placeholder="${b.saved?'Tersimpan · kosongkan jika tetap':'Opsional'}"></label>
-    <label class="check"><input name="tls" type="checkbox" ${b.tls?'checked':''}>Gunakan TLS</label>
-    <div class="error" role="alert"></div>
-    <div class="actions"><button class="primary">Simpan konfigurasi</button>
-    ${b.host?`<button type="button" class="dangerText" ${action('deleteMqtt')}>Hapus konfigurasi</button>`:''}</div>
-    </form></section>`;
 }
 async function render() {
   const request = ++ticket;
@@ -259,7 +247,7 @@ async function refresh(quiet=false) {
   }
   data = result;
   offset = data.now*1000 - Date.now();
-  if (quiet && old && old.today===data.today && JSON.stringify(old.rooms)===JSON.stringify(data.rooms)
+  if (quiet && old && old.mode===data.mode && old.today===data.today && JSON.stringify(old.rooms)===JSON.stringify(data.rooms)
     && JSON.stringify(old.user)===JSON.stringify(data.user) && old.events[0]?.id===data.events[0]?.id) return;
   theme(data.user);
   if (!data.user.admin && ['users','mqtt'].includes(page)) page='home';
@@ -273,6 +261,7 @@ async function refresh(quiet=false) {
   await render();
 }
 async function go(name, status='') {
+  if (name!=='mqtt') mqttData=null;
   page = name; filter=status; query=''; layout=page==='home'?'grid':'list';
   if (page!=='logs') eventRoom=0;
   if (dialog.open) dialog.close();
@@ -300,8 +289,8 @@ function pair(key, val) {
 function roomDetail(r) {
   if (!r.start) return leaseForm(r);
   modal(label(r), `<div class="resident"><span class="avatar">${esc(r.tenant[0].toUpperCase())}</span>
-    <span><strong>${esc(r.tenant)}</strong><small>${r.va} VA · Simulasi ${r.on?'menyala':'mati'}</small></span>${badge(r)}</div>
-    <dl>${pair('Tanggal masuk',fmt(r.start,true))}${pair('Jatuh tempo',fmt(r.due,true))}
+    <span><strong>${esc(r.tenant)}</strong><small>${r.va} VA · Target ${r.on?'menyala':'mati'}</small></span>${badge(r)}</div>
+    <dl>${r.device?pair('Mode',r.device.automatic?'Otomatis':'Pantau')+pair('Balasan perangkat',r.device.online?kindName(r.device)+' · '+powerLabel(r.device.reported):'Belum terkonfirmasi'):''}${pair('Tanggal masuk',fmt(r.start,true))}${pair('Jatuh tempo',fmt(r.due,true))}
       ${pair('Kompensasi',r.grace+' hari')}${pair('Putus otomatis',fmt(r.cutoff)+' · 00.00 WIB')}</dl>
     <div class="preview"><strong>Periode berikutnya</strong>
       <p>Setelah pembayaran, jatuh tempo berpindah ke ${fmt(r.next_due,true)}. Jadwal putus pada ${fmt(r.next_cutoff,true)}.</p></div>
@@ -341,7 +330,7 @@ function preview() {
   const end = new Date(+due+86400000*Number(f.grace.value));
   const iso = d => d.toISOString().slice(0,10);
   const result = iso(a)>data.today?'Terjadwal':iso(end)<=data.today?'Terputus':iso(due)<=data.today?'Kompensasi':'Aktif';
-  $('#preview').innerHTML=`<strong>Simulasi hari ini · ${result}</strong><p>Jatuh tempo ${fmt(iso(due))}<br>Putus ${fmt(iso(end))} pukul 00.00 WIB</p>`;
+  $('#preview').innerHTML=`<strong>Target hari ini · ${result}</strong><p>Jatuh tempo ${fmt(iso(due))}<br>Putus ${fmt(iso(end))} pukul 00.00 WIB</p>`;
 }
 function themeForm() {
   const p = draftTheme;
@@ -354,8 +343,8 @@ function themeForm() {
     <button class="primary wide" ${action('saveTheme')}>Simpan tampilan</button>`);
 }
 function demo() {
-  const available = data.user.admin && count('empty')===60;
-  modal('Mode simulasi',`<p>AyuKost menghitung jadwal dan status listrik 60 kamar di server. Semua perubahan di sini hanya memengaruhi simulasi. MQTT dan ESP32 belum aktif.</p>
+  const available = data.user.admin && data.mode!=='auto' && count('empty')===60;
+  modal('Jadwal dan perangkat',`<p>${data.mode==='simulation'?'Simulasi aktif. Belum ada koneksi MQTT yang diaktifkan.':data.mode==='monitor'?'Mode pantau aktif. Server memeriksa balasan perangkat tanpa mengirim perintah ON atau OFF.':'Otomatisasi aktif di kamar yang telah diizinkan. Periksa balasan perangkat di detail kamar.'}</p>
     <p>Setiap kamar memiliki daya nominal 900 VA. Status menyala dan terputus bukan hasil pembacaan perangkat.</p>
     ${available?`<div class="preview"><strong>Coba peta dengan data contoh</strong>
       <p>Isi 52 kamar dengan penghuni fiktif. Anda bisa membersihkan semua kamar contoh dari dasbor.</p></div>
@@ -376,11 +365,43 @@ async function click(button) {
     button.setAttribute('aria-label',hidden?'Sembunyikan kata sandi':'Tampilkan kata sandi');
     return;
   }
+  if (key==='close') {dialog.close();return;}
   if (!data) return;
   const r = roomById(id);
   switch (key) {
     case 'menu': $('aside').classList.toggle('open'); return;
-    case 'close': dialog.close(); return;
+    case 'resetUser':
+      return confirmBox('Reset password',`Akhiri semua sesi <b>${esc(id)}</b> dan gunakan password sementara dari VPS? Kode sekali pakai akan muncul setelah reset dan berlaku 15 menit.`,'doReset',id,'Reset password',true);
+    case 'doReset': {
+      const reset=await api('users/'+id+'/reset','POST');
+      modal('Kode pemulihan · '+id,`<p>Kirim kode ini secara pribadi kepada pengelola. Kode hanya ditampilkan sekali.</p>
+        <div class="preview"><strong class="resetCode">${esc(reset.code)}</strong><p>Berlaku sampai ${stamp(reset.until)} WIB.</p></div>
+        <p>Masuk dengan password sementara, lalu masukkan kode dan pilih password baru.</p>
+        <button class="primary wide" ${action('resetDone')}>Selesai</button>`);
+      return render();
+    }
+    case 'resetDone': dialog.close();return;
+    case 'deviceFilter': deviceFilter=deviceFilter===id?'':id; $('#deviceLive').innerHTML=deviceCells(); return;
+    case 'device': return deviceDialog(currentDevice(id));
+    case 'custom': return deviceSettings(currentDevice(id));
+    case 'inherit': return confirmBox('Gunakan broker utama','Hapus kredensial khusus dan kembali ke mode pantau untuk kamar ini?','doInherit',id,'Gunakan broker utama');
+    case 'doInherit': await api('mqtt/'+id,'DELETE');return changed('Profil khusus dihapus.');
+    case 'probe':
+      await api('mqtt/'+id+'/test','POST');
+      $('#probeResult').textContent='Permintaan masuk antrean. Periksa waktu balasan terbaru.';
+      return;
+    case 'modeConfirm': {
+      const d=currentDevice(id);
+      return confirmBox('Kamar '+num(id),d.automatic?
+        'Kembali ke pantau? Perintah baru dihentikan. Posisi perangkat terakhir tidak diubah.':
+        `Perangkat ${kindName(d)} melaporkan <b>${powerLabel(d.reported)}</b>. Server akan mengirim target <b>${powerLabel(d.target)}</b> jika berbeda, lalu mengikuti perubahan sewa dan jatuh tempo. Pastikan ID dan kamar sudah sesuai.`,
+        'doMode',id,d.automatic?'Hentikan otomatis':'Aktifkan otomatis',!d.automatic);
+    }
+    case 'doMode': {
+      const d=currentDevice(id);
+      await api('mqtt/'+id+'/mode','PUT',{automatic:!d.automatic,version:d.version,target:d.target});
+      return changed('Mode kamar '+num(id)+' diperbarui.');
+    }
     case 'nav': return go(id);
     case 'filterPage': return go('rooms',id);
     case 'attention': return modal('Perlu perhatian',`<p>Terputus, dalam kompensasi, atau jatuh tempo dalam tiga hari.</p>${alertList(60)}`);
@@ -391,13 +412,13 @@ async function click(button) {
     case 'add': return leaseForm();
     case 'edit': return leaseForm(r);
     case 'extend': {
-      const note = days(r.next_cutoff)<=0?'Masih menunggak setelah satu periode. Simulasi tetap terputus.'
-        : r.start>data.today?'Simulasi akan menyala saat tanggal masuk.':'Simulasi listrik akan menyala.';
+      const note = days(r.next_cutoff)<=0?'Masih menunggak setelah satu periode. Target tetap OFF.'
+        : r.start>data.today?'Target menjadi ON saat tanggal masuk.':'Target listrik menjadi ON.';
       return confirmBox('Konfirmasi pembayaran',`${label(r)} · ${esc(r.tenant)}<br><br>
         Pastikan pembayaran satu bulan telah diterima. Jatuh tempo berubah dari <b>${fmt(r.due)}</b> menjadi <b>${fmt(r.next_due)}</b>.
         <br><br>${note}`,'paid',id,'Konfirmasi pembayaran');
     }
-    case 'end': return confirmBox('Akhiri sewa',`Kosongkan ${label(r)} milik ${esc(r.tenant)}? Simulasi listrik akan dimatikan dan jadwal dihapus. Riwayat tetap tersimpan.`,'vacate',id,'Akhiri sewa',true);
+    case 'end': return confirmBox('Akhiri sewa',`Kosongkan ${label(r)} milik ${esc(r.tenant)}? Target listrik akan menjadi OFF dan jadwal dihapus. Riwayat tetap tersimpan.`,'vacate',id,'Akhiri sewa',true);
     case 'paid':
     case 'vacate':
       await api(`rooms/${id}/${key==='paid'?'extend':'end'}`,'POST',{version:r.version});
@@ -438,9 +459,17 @@ async function submit(form) {
   const inputs = Object.fromEntries(new FormData(form));
   switch (form.id) {
     case 'loginForm':
-      await api('login','POST',inputs);
+      if ((await api('login','POST',inputs)).reset_required) {
+        return modal('Buat password baru',`<p>Gunakan kode 8 karakter dari super admin. Kode berlaku 15 menit sejak reset.</p>
+          <form id="completeReset"><label>Kode pemulihan<input required autofocus name="code" minlength="8" maxlength="8" autocomplete="one-time-code"></label>
+          <label>Password baru<input required type="password" name="new" minlength="12" maxlength="128" autocomplete="new-password" placeholder="Minimal 12 karakter"></label>
+          <button class="primary wide">Simpan password</button></form>`);
+      }
       form.reset();
       return refresh();
+    case 'completeReset':
+      await api('complete-reset','POST',{...Object.fromEntries(new FormData($('#loginForm'))),...inputs});
+      signedOut();return toast('Password berhasil diganti. Masuk dengan password baru.');
     case 'leaseForm': {
       const r=roomById(form.elements.room.value);
       const payload={tenant:inputs.tenant.trim(), start:inputs.start, grace:+inputs.grace,
@@ -451,8 +480,11 @@ async function submit(form) {
     case 'newUserForm': await api('users','POST',inputs); return changed('Pengguna ditambahkan.');
     case 'passwordForm': await api('password','POST',inputs); signedOut(); return toast('Kata sandi diganti. Masuk kembali.');
     case 'brokerForm':
-      await api('mqtt','PUT',{...inputs,port:+inputs.port,tls:!!inputs.tls});
-      return changed('Konfigurasi MQTT disimpan. Simulasi tetap aktif.');
+    case 'customForm': {
+      const path=form.id==='brokerForm'?'mqtt':'mqtt/'+form.dataset.number;
+      await api(path,'PUT',{...inputs,host:inputs.host.trim(),port:+inputs.port,tls:!!inputs.tls});
+      return changed('Profil disimpan. Menghubungkan dalam mode pantau.');
+    }
   }
 }
 async function run(task) {
@@ -487,6 +519,10 @@ document.addEventListener('input',event => {
   }
 });
 document.addEventListener('change',event => {
+  if (event.target.name==='tls') {
+    const port=event.target.form.elements.port;
+    if (['1883','8883'].includes(port.value)) port.value=event.target.checked?'8883':'1883';
+  }
   if (event.target.id==='filter') {
     filter=event.target.value;
     $('#roomData').innerHTML=roomsView();

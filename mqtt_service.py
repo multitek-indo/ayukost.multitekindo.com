@@ -123,6 +123,7 @@ class Channel:
         self.units = units
         self.devices = {n: Device(n) for n in units}
         self.error = ""
+        self.slots = asyncio.Semaphore(8)
         self.task = asyncio.create_task(self.run())
 
     async def run(self):
@@ -183,6 +184,10 @@ class Channel:
                 await asyncio.to_thread(record, d.room, f"{d.kind} · {outcome}")
 
     async def send(self, client, n):
+        async with self.slots:
+            await self.send_one(client, n)
+
+    async def send_one(self, client, n):
         d, u = self.devices[n], self.units[n]
         now = time.monotonic()
         if d.pending:

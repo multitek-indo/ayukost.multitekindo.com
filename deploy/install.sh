@@ -56,8 +56,9 @@ python3 -m venv "$APP/.venv"
 "$APP/.venv/bin/python" -m pip check
 (
     cd "$APP"
-    .venv/bin/python -B -c 'import app, uvicorn, cryptography'
+    .venv/bin/python -B -c 'import app, uvicorn, cryptography, aiomqtt'
     AYUKOST_DATA="$APP/state" .venv/bin/python -B storage.py init
+    AYUKOST_DATA="$APP/state" .venv/bin/python -B storage.py reset-default
 )
 check_port
 prepared=1

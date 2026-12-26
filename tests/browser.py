@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import storage
 
 
-def exercise(browser, url, password):
+def exercise(browser, url, password, temporary):
     errors = []
     page = browser.new_page(viewport={"width": 1440, "height": 1000}, locale="id-ID")
     page.on("pageerror", lambda exc: errors.append(str(exc)))
@@ -81,6 +81,15 @@ def exercise(browser, url, password):
     click("menu")
     page.click('[data-action=nav][data-id=mqtt]')
     expect(page.locator("#brokerForm")).to_be_visible()
+    expect(page.locator("#deviceLive .cell")).to_have_count(60)
+    page.set_viewport_size({"width":1440,"height":980})
+    shot("mqtt")
+    page.click('#deviceLive [data-id="60"][data-action="device"]')
+    expect(page.locator("#deviceStatus")).to_contain_text("ayukost/v1/60/cmd")
+    click("custom")
+    expect(page.locator("#customForm")).to_be_visible()
+    click("close")
+    page.set_viewport_size({"width":390,"height":860})
     page.fill("[name=host]", "broker.example")
     page.fill("[name=username]:visible", "tenant-test")
     page.fill("[name=password]:visible", secrets.token_urlsafe(15))
@@ -94,8 +103,20 @@ def exercise(browser, url, password):
     page.fill("#newUserForm [name=password]", worker)
     page.click("#newUserForm .primary")
     expect(page.locator(".user")).to_have_count(2)
+    click("resetUser")
+    click("doReset")
+    code=page.locator(".resetCode").inner_text()
+    click("resetDone")
     click("menu")
     click("logout")
+    page.fill("#loginForm [name=username]", "pengelola")
+    page.fill("#loginForm [name=password]", temporary)
+    page.click("#loginForm .primary")
+    page.fill("#completeReset [name=code]", code)
+    worker=secrets.token_urlsafe(18)
+    page.fill("#completeReset [name=new]", worker)
+    page.click("#completeReset .primary")
+    expect(page.locator("#dialog")).to_be_hidden()
     page.fill("#loginForm [name=username]", "pengelola")
     page.fill("#loginForm [name=password]", worker)
     page.click("#loginForm .primary")
@@ -114,6 +135,9 @@ if __name__ == "__main__":
         storage.ROOT = Path(folder)
         password = secrets.token_urlsafe(18)
         storage.init(password)
+        storage.migrate()
+        temporary=secrets.token_urlsafe(15)
+        storage.set_reset_default(temporary)
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = str(sock.getsockname()[1])
@@ -133,7 +157,7 @@ if __name__ == "__main__":
             with sync_playwright() as p:
                 browser = p.chromium.launch()
                 try:
-                    exercise(browser, url, password)
+                    exercise(browser, url, password, temporary)
                 finally:
                     browser.close()
         finally:
