@@ -30,3 +30,42 @@ jobs:
           path: previews/
           if-no-files-found: ignore
           retention-days: 5
+  installer:
+    # Hosted, disposable runner only. Never connect to a deployment host.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check the private port and dependency checks
+        run: bash deploy/install.sh --check
+      - name: Test a fresh service installation on this runner
+        run: |
+          set -eu
+          test -d /run/systemd/system
+          python -m pip install pexpect
+          python - <<'PYTHON'
+          import os, pexpect, secrets, sys
+          trial = secrets.token_urlsafe(24)
+          p = pexpect.spawn('sudo', ['env', 'PATH='+os.environ['PATH'], 'bash', 'deploy/install.sh'],
+                            timeout=150, encoding='utf-8', echo=False)
+          p.logfile_read = sys.stdout
+          p.expect_exact('Kata sandi awal admin')
+          p.sendline(trial)
+          p.expect_exact('Ulangi kata sandi')
+          p.sendline(trial)
+          p.expect(pexpect.EOF)
+          p.close()
+          assert p.exitstatus == 0, p.exitstatus
+          PYTHON
+          sudo systemd-analyze verify /etc/systemd/system/ayukost.service
+          systemctl is-active ayukost.service
+          curl -fsS http://127.0.0.1:18960/api/health | grep -F '"service":"ayukost"'
+          if bash deploy/install.sh --check; then exit 1; fi
+          sudo bash deploy/backup.sh
+          sudo systemctl disable --now ayukost.service

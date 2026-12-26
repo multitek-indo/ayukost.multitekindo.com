@@ -389,5 +389,7 @@ dd{font-weight:600;text-align:right}
 @media(max-width:470px){
   .symbol{top:44px}
   .title h1{font-size:19px}
-  .title{max-width:calc(100% - 160px)}
+  .title{max-width:calc(100% - 175px)}
+  .title h1{font-size:clamp(16px,4.5vw,19px)}
+  header:has(#add[hidden]) .title{max-width:calc(100% - 133px)}
 }

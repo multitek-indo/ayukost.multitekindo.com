@@ -144,6 +144,8 @@ class API(unittest.TestCase):
         self.assertEqual(self.http.post("/api/users", json=worker).status_code, 409)
         self.assertEqual(self.http.put("/api/users/admin", json={"enabled":False}).status_code, 400)
         self.assertFalse(self.login("operator", worker["password"])["admin"])
+        self.assertEqual(self.http.get("/api/events").json(), [])
+        self.assertEqual(self.state()["events"], [])
         for path in ("mqtt", "users"):
             self.assertEqual(self.http.get("/api/" + path).status_code, 403)
         self.assertEqual(self.http.request("DELETE", "/api/mqtt", json={}).status_code, 403)

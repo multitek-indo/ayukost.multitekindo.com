@@ -244,15 +244,18 @@ def dashboard(req: Request):
         day = today()
         rooms = [details(row, day) for row in con.execute(
             "SELECT id,tenant,start,grace,paid,version,sample FROM rooms ORDER BY id")]
-        events = [dict(row) for row in con.execute("SELECT * FROM events ORDER BY id DESC LIMIT 5")]
+        events = [dict(row) for row in con.execute(
+            "SELECT * FROM events WHERE ? OR room IS NOT NULL ORDER BY id DESC LIMIT 5",
+            (user["admin"],))]
         return dict(user=me(user), today=day, now=int(time.time()), rooms=rooms, events=events)
 
 
 @app.get("/api/events")
 def events(req: Request, before: int = 0, room: int = 0):
-    with authorized(req) as (con, _):
-        return [dict(row) for row in con.execute("""SELECT * FROM events WHERE (?=0 OR id<?)
-            AND (?=0 OR room=?) ORDER BY id DESC LIMIT 50""", (before, before, room, room))]
+    with authorized(req) as (con, user):
+        return [dict(row) for row in con.execute("""SELECT * FROM events WHERE (? OR room IS NOT NULL)
+            AND (?=0 OR id<?) AND (?=0 OR room=?) ORDER BY id DESC LIMIT 50""",
+            (user["admin"], before, before, room, room))]
 
 
 @contextmanager
