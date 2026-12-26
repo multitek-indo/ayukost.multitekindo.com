@@ -1,0 +1,869 @@
+
+/*
+ * MULTITEK INDONESIA
+ * AyuKost ESP32 Controller
+ * Version: 1.0.0
+ *
+ * Target:
+ * ESP32 Classic
+ * Arduino-ESP32 3.x / ESP-IDF 5.x
+ *
+ * Libraries:
+ * - WiFiManager by tzapu
+ * - ArduinoJson 7.x
+ *
+ * MQTT Protocol: AyuKost v1
+ */
+
+#include <Arduino.h>
+#include <WiFi.h>
+#include <WiFiManager.h>
+#include <ArduinoJson.h>
+#include <Preferences.h>
+#include <atomic>
+#include <time.h>
+#include <sys/time.h>
+
+#include "driver/gpio.h"
+#include "esp_crt_bundle.h"
+#include "esp_timer.h"
+#include "mqtt_client.h"
+
+#if !CONFIG_IDF_TARGET_ESP32 || \
+    !CONFIG_MQTT_TRANSPORT_WEBSOCKET_SECURE || \
+    !CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
+#error "Gunakan ESP32 klasik dengan WSS dan certificate bundle aktif."
+#endif
+
+// ==================================================
+// 1. DEVICE CONFIGURATION
+// ==================================================
+
+constexpr int ROOM = 1;
+
+constexpr int RELAY = 25;
+
+// Sesuaikan dengan rangkaian driver relay.
+constexpr int RELAY_ON  = HIGH;
+constexpr int RELAY_OFF = LOW;
+
+// true  = pengujian logis tanpa mengaktifkan relay.
+// false = mengaktifkan output GPIO.
+constexpr bool BENCH_MODE = true;
+
+// true  = pulihkan status terakhir setelah reboot.
+// false = mulai dari OFF.
+constexpr bool RESTORE_LAST_STATE = true;
+
+constexpr char URI[] =
+    "wss://mqttweb.multitekindo.com:443/mqtt";
+
+constexpr char USER[] =
+    "ayukost-esp-01";
+
+constexpr char PASSWORD[] =
+    "GANTI_PASSWORD_MQTT";
+
+constexpr char AP_PASSWORD[] =
+    "GANTI_PASSWORD_AP";
+
+constexpr char VERSION[] = "1.0.0";
+
+static_assert(
+    ROOM >= 1 && ROOM <= 60,
+    "Nomor kamar harus 1 sampai 60."
+);
+
+// ==================================================
+// 2. TIMING CONFIGURATION
+// ==================================================
+
+constexpr uint32_t WIFI_RETRY_MS = 10000;
+constexpr uint32_t MQTT_RETRY_MS = 5000;
+
+constexpr int64_t MIN_VALID_TIME =
+    1704067200000LL;
+
+constexpr int64_t COMMAND_TIMEOUT_MS = 12000;
+constexpr int64_t CLOCK_TOLERANCE_MS = 3000;
+
+constexpr size_t MAX_PAYLOAD = 1024;
+
+// ==================================================
+// 3. GLOBAL VARIABLES
+// ==================================================
+
+static char deviceId[32];
+static char commandTopic[64];
+static char stateTopic[64];
+static char apName[32];
+
+static Preferences storage;
+
+static bool storageReady = false;
+
+static std::atomic<bool> mqttConnected{false};
+static std::atomic<bool> relayState{false};
+
+static int64_t newestSet = 0;
+
+static esp_mqtt_client_handle_t mqttClient = nullptr;
+
+// ==================================================
+// 4. TIME MANAGEMENT
+// ==================================================
+
+static int64_t clockMs() {
+
+    struct timeval tv{};
+
+    gettimeofday(&tv, nullptr);
+
+    return static_cast<int64_t>(tv.tv_sec) * 1000
+           + tv.tv_usec / 1000;
+}
+
+static bool timeValid() {
+
+    return clockMs() >= MIN_VALID_TIME;
+}
+
+// ==================================================
+// 5. DEVICE ID AND TOPIC
+// ==================================================
+
+static void configureIdentity() {
+
+    snprintf(
+        deviceId,
+        sizeof(deviceId),
+        "ayukost-esp-%02d",
+        ROOM
+    );
+
+    snprintf(
+        commandTopic,
+        sizeof(commandTopic),
+        "ayukost/v1/%02d/cmd",
+        ROOM
+    );
+
+    snprintf(
+        stateTopic,
+        sizeof(stateTopic),
+        "ayukost/v1/%02d/state",
+        ROOM
+    );
+
+    snprintf(
+        apName,
+        sizeof(apName),
+        "AyuKost-%02d",
+        ROOM
+    );
+}
+
+// ==================================================
+// 6. RELAY MANAGEMENT
+// ==================================================
+
+static void writeRelay(bool on) {
+
+    if (!BENCH_MODE) {
+
+        digitalWrite(
+            RELAY,
+            on ? RELAY_ON : RELAY_OFF
+        );
+    }
+
+    relayState.store(on);
+}
+
+static bool readRelay() {
+
+    if (BENCH_MODE) {
+
+        return relayState.load();
+    }
+
+    // Pembacaan level GPIO, bukan kontak fisik.
+    return digitalRead(RELAY) == RELAY_ON;
+}
+
+static void configureRelay() {
+
+    // Siapkan output latch sebelum mengaktifkan output.
+    gpio_set_level(
+        static_cast<gpio_num_t>(RELAY),
+        RELAY_OFF
+    );
+
+    pinMode(RELAY, OUTPUT);
+
+    digitalWrite(RELAY, RELAY_OFF);
+
+    relayState.store(false);
+}
+
+// ==================================================
+// 7. NON-VOLATILE STORAGE
+// ==================================================
+
+static void restoreState() {
+
+    storageReady = storage.begin("ayukost", false);
+
+    if (!storageReady) {
+
+        Serial.println("[NVS] Initialization failed");
+
+        writeRelay(false);
+
+        return;
+    }
+
+    // Timestamp dan status disimpan dalam satu nilai.
+    // Bit 0 = relay state.
+    // Bit 1-63 = timestamp perintah terakhir.
+
+    uint64_t saved = storage.getULong64("record", 0);
+
+    newestSet = static_cast<int64_t>(saved >> 1);
+
+    bool previousState = (saved & 1ULL) != 0;
+
+    bool initialState =
+        RESTORE_LAST_STATE && previousState;
+
+    writeRelay(initialState);
+
+    Serial.printf(
+        "[NVS] Restored state: %s\n",
+        initialState ? "ON" : "OFF"
+    );
+}
+
+static bool saveState(bool on, int64_t timestamp) {
+
+    if (!storageReady) {
+
+        return false;
+    }
+
+    uint64_t record =
+        (static_cast<uint64_t>(timestamp) << 1)
+        | static_cast<uint64_t>(on);
+
+    if (storage.getULong64("record", 0) == record) {
+
+        return true;
+    }
+
+    return storage.putULong64(
+        "record",
+        record
+    ) == sizeof(uint64_t);
+}
+
+// ==================================================
+// 8. MQTT RESPONSE
+// ==================================================
+
+static bool sendResponse(
+    esp_mqtt_client_handle_t client,
+    const char* id,
+    const char* op
+) {
+
+    if (!mqttConnected.load()) {
+
+        return false;
+    }
+
+    JsonDocument response;
+
+    response["room"] = ROOM;
+    response["device"] = deviceId;
+    response["id"] = id;
+    response["op"] = op;
+    response["on"] = readRelay();
+
+    response["kind"] =
+        BENCH_MODE ? "bench" : "esp32";
+
+    char payload[320];
+
+    size_t length = serializeJson(
+        response,
+        payload,
+        sizeof(payload)
+    );
+
+    if (length == 0 || length >= sizeof(payload)) {
+
+        return false;
+    }
+
+    int messageId = esp_mqtt_client_enqueue(
+        client,
+        stateTopic,
+        payload,
+        static_cast<int>(length),
+        1,      // QoS
+        0,      // Retain false
+        true
+    );
+
+    if (messageId < 0) {
+
+        Serial.println("[MQTT] Response queue failed");
+
+        return false;
+    }
+
+    Serial.printf(
+        "[TX] %s\n",
+        payload
+    );
+
+    return true;
+}
+
+// ==================================================
+// 9. COMMAND VALIDATION
+// ==================================================
+
+static bool equalsBytes(
+    const char* data,
+    int length,
+    const char* expected
+) {
+
+    return data &&
+           length == static_cast<int>(strlen(expected)) &&
+           memcmp(data, expected, length) == 0;
+}
+
+static bool validCommandId(const char* id) {
+
+    if (!id || strlen(id) != 24) {
+
+        return false;
+    }
+
+    for (size_t i = 0; i < 24; i++) {
+
+        char c = id[i];
+
+        bool valid =
+            (c >= '0' && c <= '9') ||
+            (c >= 'a' && c <= 'f');
+
+        if (!valid) {
+
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// ==================================================
+// 10. MQTT COMMAND HANDLER
+// ==================================================
+
+static void onData(esp_mqtt_event_handle_t event) {
+
+    if (!mqttConnected.load()) return;
+
+    // Abaikan retained command.
+    if (event->retain) {
+
+        Serial.println("[DROP] Retained command");
+
+        return;
+    }
+
+    // Backend mengirim payload kecil.
+    // Fragmented payload tidak dieksekusi.
+    if (event->current_data_offset != 0) return;
+
+    if (event->data_len != event->total_data_len) {
+
+        Serial.println("[DROP] Fragmented payload");
+
+        return;
+    }
+
+    if (event->data_len <= 0 ||
+        event->data_len > static_cast<int>(MAX_PAYLOAD)) {
+
+        return;
+    }
+
+    if (!equalsBytes(
+            event->topic,
+            event->topic_len,
+            commandTopic)) {
+
+        return;
+    }
+
+    JsonDocument packet;
+
+    DeserializationError error = deserializeJson(
+        packet,
+        event->data,
+        event->data_len,
+        DeserializationOption::NestingLimit(4)
+    );
+
+    if (error || !packet.is<JsonObject>()) {
+
+        Serial.println("[DROP] Invalid JSON");
+
+        return;
+    }
+
+    // Validasi nomor kamar.
+    if (!packet["room"].is<int>() ||
+        packet["room"].as<int>() != ROOM) {
+
+        Serial.println("[DROP] Wrong room");
+
+        return;
+    }
+
+    // Validasi identitas perangkat.
+    if (strcmp(
+            packet["device"] | "",
+            deviceId) != 0) {
+
+        Serial.println("[DROP] Wrong device");
+
+        return;
+    }
+
+    const char* id = packet["id"] | "";
+    const char* op = packet["op"] | "";
+
+    if (!validCommandId(id)) {
+
+        Serial.println("[DROP] Invalid command ID");
+
+        return;
+    }
+
+    bool isPing = strcmp(op, "ping") == 0;
+    bool isSet  = strcmp(op, "set") == 0;
+
+    if (!isPing && !isSet) {
+
+        Serial.println("[DROP] Invalid operation");
+
+        return;
+    }
+
+    // Validasi waktu.
+    if (!timeValid() ||
+        !packet["ts"].is<int64_t>() ||
+        !packet["expires"].is<int64_t>()) {
+
+        Serial.println("[DROP] Invalid clock");
+
+        return;
+    }
+
+    int64_t now = clockMs();
+
+    int64_t created =
+        packet["ts"].as<int64_t>();
+
+    int64_t expires =
+        packet["expires"].as<int64_t>();
+
+    if (
+        created < now - COMMAND_TIMEOUT_MS ||
+        created > now + CLOCK_TOLERANCE_MS ||
+        expires <= now ||
+        expires <= created ||
+        expires > created + COMMAND_TIMEOUT_MS
+    ) {
+
+        Serial.println("[DROP] Expired command");
+
+        return;
+    }
+
+    // PING: hanya melaporkan status.
+    if (isPing) {
+
+        sendResponse(event->client, id, op);
+
+        return;
+    }
+
+    // SET: harus berisi boolean.
+    if (!packet["on"].is<bool>()) {
+
+        Serial.println("[DROP] Invalid relay value");
+
+        return;
+    }
+
+    bool requestedState = packet["on"].as<bool>();
+
+    // Tolak perintah yang lebih lama.
+    if (created < newestSet) {
+
+        Serial.println("[DROP] Outdated SET");
+
+        return;
+    }
+
+    // MQTT QoS 1 dapat mengirim duplikat.
+    if (created == newestSet) {
+
+        if (requestedState == readRelay()) {
+
+            sendResponse(event->client, id, op);
+        }
+
+        return;
+    }
+
+    // Simpan perintah sebelum mengubah output.
+    // Jika NVS gagal, pertahankan output sebelumnya.
+    if (!saveState(requestedState, created)) {
+
+        Serial.println("[NVS] Write failed");
+
+        sendResponse(event->client, id, op);
+
+        return;
+    }
+
+    newestSet = created;
+
+    // Hindari switching GPIO jika status sudah sama.
+    if (requestedState != readRelay()) {
+
+        writeRelay(requestedState);
+
+        Serial.printf(
+            "[RELAY] Room %02d: %s\n",
+            ROOM,
+            requestedState ? "ON" : "OFF"
+        );
+    }
+
+    // ACK menggunakan status output aktual.
+    sendResponse(event->client, id, op);
+}
+
+// ==================================================
+// 11. MQTT EVENT HANDLER
+// ==================================================
+
+static void mqttEvent(
+    void*,
+    esp_event_base_t,
+    int32_t eventId,
+    void* eventData
+) {
+
+    auto event =
+        static_cast<esp_mqtt_event_handle_t>(eventData);
+
+    switch (eventId) {
+
+        case MQTT_EVENT_CONNECTED:
+
+            mqttConnected.store(false);
+
+            if (esp_mqtt_client_subscribe(
+                    event->client,
+                    commandTopic,
+                    1) < 0) {
+
+                Serial.println("[MQTT] Subscribe failed");
+
+                esp_mqtt_client_disconnect(event->client);
+            }
+
+            break;
+
+        case MQTT_EVENT_SUBSCRIBED:
+
+            // Tunggu SUBACK sebelum menerima perintah.
+            mqttConnected.store(true);
+
+            Serial.println("[MQTT] Subscription ready");
+
+            Serial.printf(
+                "[MQTT] Topic: %s\n",
+                commandTopic
+            );
+
+            break;
+
+        case MQTT_EVENT_DISCONNECTED:
+
+            mqttConnected.store(false);
+
+            Serial.println("[MQTT] Disconnected");
+
+            // Jangan mengubah status relay.
+
+            break;
+
+        case MQTT_EVENT_DATA:
+
+            onData(event);
+
+            break;
+
+        case MQTT_EVENT_ERROR:
+
+            Serial.println(
+                "[MQTT] Check TLS, broker and credentials"
+            );
+
+            break;
+
+        default:
+
+            break;
+    }
+}
+
+// ==================================================
+// 12. MQTT INITIALIZATION
+// ==================================================
+
+static esp_mqtt_client_handle_t startMqtt() {
+
+    esp_mqtt_client_config_t cfg{};
+
+    cfg.broker.address.uri = URI;
+
+    cfg.broker.verification.crt_bundle_attach =
+        esp_crt_bundle_attach;
+
+    cfg.credentials.client_id = deviceId;
+
+    cfg.credentials.username = USER;
+
+    cfg.credentials.authentication.password =
+        PASSWORD;
+
+    cfg.session.keepalive = 30;
+
+    // Clean session untuk menghindari antrean
+    // command lama dari sesi sebelumnya.
+    cfg.session.disable_clean_session = false;
+
+    cfg.network.reconnect_timeout_ms = 5000;
+
+    cfg.network.timeout_ms = 5000;
+
+    cfg.buffer.size = 2048;
+
+    cfg.buffer.out_size = 1024;
+
+    cfg.outbox.limit = 4096;
+
+    cfg.task.stack_size = 6144;
+
+    auto client = esp_mqtt_client_init(&cfg);
+
+    if (!client) {
+
+        return nullptr;
+    }
+
+    if (
+        esp_mqtt_client_register_event(
+            client,
+            MQTT_EVENT_ANY,
+            mqttEvent,
+            nullptr
+        ) != ESP_OK
+        ||
+        esp_mqtt_client_start(client) != ESP_OK
+    ) {
+
+        esp_mqtt_client_destroy(client);
+
+        return nullptr;
+    }
+
+    return client;
+}
+
+// ==================================================
+// 13. WIFI NETWORK TASK
+// ==================================================
+
+static void networkTask(void*) {
+
+    // Sebarkan waktu koneksi 60 ESP32 setelah
+    // pemadaman listrik agar tidak serentak.
+    uint32_t bootDelay =
+        static_cast<uint32_t>(ROOM - 1) * 250U;
+
+    vTaskDelay(pdMS_TO_TICKS(bootDelay));
+
+    WiFi.mode(WIFI_STA);
+
+    {
+        WiFiManager wm;
+
+        wm.setConnectTimeout(15);
+
+        wm.setConfigPortalTimeout(180);
+
+        if (!wm.autoConnect(
+                apName,
+                AP_PASSWORD)) {
+
+            Serial.println("[WiFi] Portal timeout");
+
+            // Tidak restart berulang.
+            // Relay tetap pada status terakhir.
+        }
+    }
+
+    WiFi.setAutoReconnect(true);
+
+    configTime(
+        0,
+        0,
+        "pool.ntp.org",
+        "time.google.com"
+    );
+
+    uint32_t lastWifiTry = millis();
+    uint32_t lastMqttTry = millis() - MQTT_RETRY_MS;
+
+    uint32_t lastDiagnostic = millis();
+
+    for (;;) {
+
+        uint32_t now = millis();
+
+        if (WiFi.status() != WL_CONNECTED) {
+
+            if (now - lastWifiTry >= WIFI_RETRY_MS) {
+
+                lastWifiTry = now;
+
+                Serial.println("[WiFi] Reconnecting");
+
+                WiFi.reconnect();
+            }
+
+        } else if (
+            !mqttClient &&
+            timeValid() &&
+            now - lastMqttTry >= MQTT_RETRY_MS
+        ) {
+
+            lastMqttTry = now;
+
+            mqttClient = startMqtt();
+
+            if (!mqttClient) {
+
+                Serial.println("[MQTT] Start failed");
+            }
+        }
+
+        // Diagnostik lokal tanpa membebani broker.
+        if (now - lastDiagnostic >= 60000U) {
+
+            lastDiagnostic = now;
+
+            Serial.printf(
+                "[SYSTEM] WiFi=%d MQTT=%d "
+                "RSSI=%d Heap=%u Relay=%s\n",
+                WiFi.status() == WL_CONNECTED,
+                mqttConnected.load(),
+                WiFi.RSSI(),
+                static_cast<unsigned>(ESP.getFreeHeap()),
+                readRelay() ? "ON" : "OFF"
+            );
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+}
+
+// ==================================================
+// 14. SETUP
+// ==================================================
+
+void setup() {
+
+    configureRelay();
+
+    Serial.begin(115200);
+
+    configureIdentity();
+
+    restoreState();
+
+    Serial.println();
+    Serial.println("==============================");
+    Serial.println("MULTITEK - AYUKOST CONTROLLER");
+    Serial.println("==============================");
+
+    Serial.printf("Firmware : %s\n", VERSION);
+    Serial.printf("Room     : %02d\n", ROOM);
+    Serial.printf("Device   : %s\n", deviceId);
+
+    Serial.printf(
+        "Mode     : %s\n",
+        BENCH_MODE ? "BENCH" : "HARDWARE"
+    );
+
+    Serial.printf("Command  : %s\n", commandTopic);
+    Serial.printf("State    : %s\n", stateTopic);
+
+    Serial.printf(
+        "Relay    : %s\n",
+        readRelay() ? "ON" : "OFF"
+    );
+
+    if (xTaskCreate(
+            networkTask,
+            "ayukost-net",
+            8192,
+            nullptr,
+            1,
+            nullptr
+        ) != pdPASS) {
+
+        Serial.println("[SYSTEM] Network task failed");
+
+        // Output tetap dipertahankan.
+        // Tidak melakukan restart tanpa batas.
+    }
+}
+
+// ==================================================
+// 15. MAIN LOOP
+// ==================================================
+
+void loop() {
+
+    // Disediakan untuk pengembangan:
+    // - Feedback auxiliary contact
+    // - Power monitoring
+    // - PZEM-004T
+    // - Local override
+    // - Temperature monitoring
+
+    vTaskDelay(pdMS_TO_TICKS(100));
+}
