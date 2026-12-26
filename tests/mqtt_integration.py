@@ -92,7 +92,7 @@ async def exercise(port, password, admin):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(dir=os.getenv("MQTT_TEST_DIR")) as tmp:
+    with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp)
         storage.ROOT = base / "database"
         admin, secret = secrets.token_hex(20), secrets.token_hex(18)
@@ -103,16 +103,36 @@ if __name__ == "__main__":
         cert, key, pw = base/"cert.pem", base/"key.pem", base/"users"
         run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(key),
             "-out", str(cert), "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1")
-        run("mosquitto_passwd", "-b", "-c", str(pw), "qa", secret)
         os.environ["SSL_CERT_FILE"] = str(cert)
-        cfg = base/"mosquitto.conf"
-        cfg.write_text(f"listener {port} 127.0.0.1\nallow_anonymous false\npassword_file {pw}\n"
-                       f"certfile {cert}\nkeyfile {key}\npersistence false\nlog_type error\n")
-        proc = subprocess.Popen([shutil.which("mosquitto") or "/usr/sbin/mosquitto", "-c", str(cfg)])
+        # Run the official broker as the test UID with only disposable broker inputs.
+        image = "eclipse-mosquitto:2"
+        folder = base / "broker"
+        folder.mkdir()
+        shutil.copy(cert, folder / "cert.pem")
+        shutil.copy(key, folder / "key.pem")
+        docker = ["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}"]
+        subprocess.run(docker + ["-v", f"{folder}:/mosquitto/config",
+                       "--entrypoint", "mosquitto_passwd", image, "-b", "-c",
+                       "/mosquitto/config/users", "qa", secret], check=True)
+        cfg = folder / "mosquitto.conf"
+        cfg.write_text("listener 8883 0.0.0.0\nallow_anonymous false\n"
+                       "password_file /mosquitto/config/users\n"
+                       "certfile /mosquitto/config/cert.pem\nkeyfile /mosquitto/config/key.pem\n"
+                       "persistence false\nlog_type error\n")
+        name = "ayukost-test-"+secrets.token_hex(5)
+        proc = subprocess.Popen(docker + ["--name",name,"-v",f"{folder}:/mosquitto/config:ro",
+                       "-p",f"127.0.0.1:{port}:8883","--entrypoint","mosquitto",image,
+                       "-c","/mosquitto/config/mosquitto.conf"])
         try:
-            time.sleep(.6)
-            assert proc.poll() is None
+            for _ in range(60):
+                assert proc.poll() is None
+                try:
+                    with socket.create_connection(("127.0.0.1", port), timeout=.3):
+                        break
+                except OSError:
+                    time.sleep(.25)
+            time.sleep(.5)
             asyncio.run(exercise(port, secret, admin))
         finally:
-            proc.terminate()
-            proc.wait(timeout=5)
+            subprocess.run(["docker", "stop", "-t", "2", name], check=False)
+            proc.wait(timeout=10)
