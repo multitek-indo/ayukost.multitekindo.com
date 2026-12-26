@@ -3,6 +3,8 @@
 let mqttData = null, deviceFilter = '', loadingDevices = false;
 const powerLabel = on => on == null ? '—' : on ? 'ON' : 'OFF';
 const currentDevice = n => mqttData.devices.find(d => d.room === Number(n));
+const messageTime = seconds => new Date(seconds*1000).toLocaleString('id-ID',
+  {day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',second:'2-digit',timeZone:'Asia/Jakarta'})+' WIB';
 const kindName = d => ({sim:'Simulator', bench:'ESP32 uji', esp32:'ESP32'})[d.kind] || 'Perangkat';
 const deviceState = d => !d.configured ? 'empty' : d.warning ? 'off' : d.online ? 'active' : 'grace';
 const deviceLabel = d => !d.configured ? 'Belum diatur' : d.warning || (d.online ?
@@ -77,8 +79,8 @@ function deviceStatus(d) {
       ${pair('Koneksi broker',d.connected?'Terhubung':d.configured?'Terputus':'Belum diatur')}
       ${pair('Target jadwal',powerLabel(d.target))}
       ${pair('Laporan perangkat',powerLabel(d.reported))}
-      ${pair('Balasan terakhir',d.seen?stamp(d.seen)+' WIB':'—')}
-      ${pair('ACK perintah',d.ack?stamp(d.ack)+' WIB':'—')}</dl>
+      ${pair('Balasan terakhir',d.seen?messageTime(d.seen):'—')}
+      ${pair('ACK perintah',d.ack?messageTime(d.ack):'—')}</dl>
     <div class="topics"><small>Perintah</small><code>${d.cmd}</code><small>Balasan</small><code>${d.state}</code></div>
     ${d.sample?'<p>Data contoh hanya dapat dipantau.</p>':''}
     <div class="actions"><button class="secondary" ${action('probe',d.room)} ${d.connected?'':'disabled'}>Uji balasan</button>
@@ -113,7 +115,15 @@ async function pollDevices() {
     host.innerHTML=deviceCells();
     $('#deviceSync').textContent='Diperbarui setiap 5 detik';
     const detail=$('#deviceStatus');
-    if (detail) detail.innerHTML=deviceStatus(currentDevice(detail.dataset.number));
+    if (detail) {
+      const unit=currentDevice(detail.dataset.number);
+      detail.innerHTML=deviceStatus(unit);
+      const probe=$('#probeResult');
+      if (probe?.dataset.since && unit.seen > Number(probe.dataset.since)) {
+        probe.textContent='Balasan baru diterima · '+messageTime(unit.seen);
+        delete probe.dataset.since;
+      }
+    }
   } catch {
     if ($('#deviceSync')) $('#deviceSync').textContent='Koneksi dasbor terputus. Status terakhir mungkin kedaluwarsa.';
   } finally { loadingDevices=false; }

@@ -388,6 +388,7 @@ async function click(button) {
     case 'doInherit': await api('mqtt/'+id,'DELETE');return changed('Profil khusus dihapus.');
     case 'probe':
       await api('mqtt/'+id+'/test','POST');
+      $('#probeResult').dataset.since=currentDevice(id).seen;
       $('#probeResult').textContent='Permintaan masuk antrean. Periksa waktu balasan terbaru.';
       return;
     case 'modeConfirm': {

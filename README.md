@@ -1,8 +1,10 @@
 # AyuKost
 
-Dasbor pengelolaan sewa **60 kamar × 900 VA**. Tahap ini menjalankan **simulasi listrik** berdasarkan kalender WIB. Belum ada koneksi MQTT, firmware ESP32, atau perintah ke kontaktor. Angka 900 VA adalah kapasitas nominal yang ditampilkan, bukan data pengukuran.
+Dasbor 60 kamar × 900 VA, satu ESP32 per kamar. MQTT dua arah mendukung profil utama dan profil per kamar. Target mengikuti kalender WIB. Laporan perangkat dan target ditampilkan terpisah. Daya 900 VA adalah kapasitas nominal.
 
-## Uji di VPS
+**Sudah terpasang di VPS?** Gunakan [panduan pembaruan, MQTT, simulator ESP32 dan reset password](docs/MQTT.md). Jangan menjalankan installer awal lagi.
+
+## Instalasi pertama di VPS
 
 Gunakan Debian atau Ubuntu dengan systemd, Python 3.10+ dan terminal interaktif. Proses memakai satu worker Uvicorn, SQLite lokal dan aset web lokal. Tidak perlu Docker, Node.js, layanan database terpisah atau CDN. Host harus bisa mengakses GitHub dan PyPI.
 
@@ -21,7 +23,7 @@ bash deploy/install.sh --check &&
 sudo bash deploy/install.sh
 ```
 
-Masukkan kata sandi awal akun `admin` dua kali saat diminta. Panjangnya 12–128 karakter. Isian tidak terlihat saat diketik. Tidak ada kata sandi bawaan dalam kode. Klik nama akun di bilah samping untuk mengganti kata sandi. Semua sesi akun itu akan berakhir.
+Masukkan kata sandi awal akun `admin` dua kali saat diminta. Lalu atur password sementara untuk reset pengelola dua kali. Panjang masing-masing 12–128 karakter. Isian tidak terlihat saat diketik. Tidak ada kata sandi bawaan dalam kode. Klik nama akun di bilah samping untuk mengganti kata sandi. Semua sesi akun itu akan berakhir.
 
 Pemasang memeriksa port TCP 18960 sebelum persiapan dan sebelum mendaftarkan layanan. Proses berhenti jika port sudah terpakai, nama pengguna sistem, unit, atau lokasi instalasi sudah ada. Jangan gunakan installer untuk memperbarui instalasi yang sudah berjalan.
 
@@ -34,7 +36,7 @@ curl -fsS --noproxy '*' http://127.0.0.1:18960/api/health
 sudo journalctl -u ayukost.service -n 30 --no-pager
 ```
 
-Hasil yang diharapkan adalah `active`, listener `127.0.0.1:18960`, dan `{"service":"ayukost","mode":"simulation"}`.
+Hasil yang diharapkan adalah `active`, listener `127.0.0.1:18960`, dan `{"service":"ayukost","mode":"simulation","release":"mqtt-1"}`.
 
 **Akses dari laptop**
 
@@ -64,10 +66,10 @@ Buka [http://127.0.0.1:18960](http://127.0.0.1:18960). Jika 18960 sudah digunaka
 | Diperpanjang satu bulan lagi | 5 Maret | 8 Maret |
 
 - Jika sudah membayar saat masuk, isi **1** sejak awal. Tanggal masuk menjadi patokan bulanan. Tanggal pembayaran tidak menggeser patokan.
-- Kompensasi berlaku setiap bulan sampai diubah. Nilai 0 membuat simulasi terputus sejak awal hari jatuh tempo. Mengubah sewa menghitung ulang status seketika.
+- Kompensasi berlaku setiap bulan sampai diubah. Nilai 0 membuat target OFF sejak awal hari jatuh tempo. Mengubah sewa menghitung ulang status seketika.
 - Tanggal 31 disesuaikan ke hari terakhir bulan pendek dan kembali ke 31 pada bulan yang memilikinya. Masa kompensasi bisa melintasi pergantian bulan atau tahun.
-- Setiap konfirmasi menambah tepat satu bulan, termasuk pembayaran lebih awal. Jika tunggakan melebihi satu periode dan batas baru masih terlewati, simulasi tetap terputus. Dialog menampilkan kondisi tersebut sebelum konfirmasi.
-- Kamar kosong dan yang belum memasuki tanggal masuk tetap mati. Kompensasi termasuk dalam jumlah listrik menyala. Panel perhatian juga mencakup sewa aktif yang jatuh tempo dalam tiga hari.
+- Setiap konfirmasi menambah tepat satu bulan, termasuk pembayaran lebih awal. Jika tunggakan melebihi satu periode dan batas baru masih terlewati, target tetap OFF. Dialog menampilkan kondisi tersebut sebelum konfirmasi.
+- Target kamar kosong dan yang belum memasuki tanggal masuk adalah OFF. Kompensasi termasuk dalam jumlah listrik menyala. Panel perhatian juga mencakup sewa aktif yang jatuh tempo dalam tiga hari.
 - API menghitung status dari tanggal server pada setiap pembacaan. Proses latar belakang memeriksa transisi setiap 30 detik dan saat layanan dimulai. Dasbor aktif memperbarui ringkasan dan daftar setiap 30 detik ketika dialog tertutup. Setelah downtime, status terkini dipulihkan tanpa merekonstruksi semua transisi yang terlewat.
 - Versi kamar dan transaksi SQLite mencegah dua konfirmasi bersamaan atas versi yang sama. Jika ada konflik, buka kembali detail. Bila koneksi gagal setelah menekan tombol, periksa riwayat terlebih dahulu.
 
@@ -80,7 +82,7 @@ Buka [http://127.0.0.1:18960](http://127.0.0.1:18960). Jika 18960 sudah digunaka
 | Tambah dan nonaktifkan pengelola, riwayat administrasi | Ya | Tidak |
 | Pengaturan broker dan muat/hapus data contoh secara massal | Ya | Tidak |
 
-Super admin mengatur host, port, pengguna, TLS, dan kata sandi di **Koneksi MQTT**. Pengaturan hanya disimpan. API tidak mengembalikan kata sandi. Saat tujuan berubah, masukkan ulang kata sandi atau hapus konfigurasi sebelumnya. Gunakan kredensial uji selama tahap ini.
+Super admin mengatur host, port, pengguna, TLS, dan kata sandi di **Koneksi MQTT**. Simpan untuk menghubungkan perangkat dalam mode pantau. Aktivasi otomatis dilakukan terpisah per kamar. API tidak mengembalikan kata sandi. Saat tujuan berubah, masukkan ulang kata sandi atau hapus konfigurasi sebelumnya. Gunakan kredensial uji selama tahap ini.
 
 Kata sandi akun disimpan sebagai hash scrypt. Sesi berumur 8 jam. Aplikasi membatasi percobaan login dan perubahan kata sandi yang gagal secara global. Cookie menggunakan HttpOnly dan SameSite Strict. Instalasi awal dikhususkan untuk SSH port forwarding. Sebelum integrasi domain, ganti kata sandi uji, siapkan HTTPS, batasi host dengan `AYUKOST_HOSTS` dan aktifkan `AYUKOST_HTTPS=1` untuk cookie Secure. Pengaturan proxy belum termasuk tahap ini.
 
@@ -112,6 +114,7 @@ python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install -r requirements.txt
 python storage.py init
+python storage.py reset-default
 python -m uvicorn app:app --host 127.0.0.1 --port 18960 --no-proxy-headers
 ```
 
@@ -126,4 +129,4 @@ python tests/browser.py
 
 Pengujian memakai database sementara dan data sintetis. Hasil tangkapan layar Chromium tersedia pada artefak `ayukost-preview` di GitHub Actions selama lima hari. Font Inter disertakan secara lokal dengan lisensi di [web/Inter-LICENSE.txt](web/Inter-LICENSE.txt).
 
-**Batas tahap ini** — simulasinya belum bisa mengetahui posisi kontak fisik. Tahap perangkat memerlukan rancangan tersendiri untuk verifikasi status, komunikasi terputus, pemulihan daya, pengecualian darurat dan pengujian perangkat sebelum dihubungkan ke instalasi penghuni.
+**Batas tahap ini** — sistem menjalankan komunikasi MQTT. [Firmware uji](firmware/src/main.cpp) menggunakan status logis di RAM tanpa mengendalikan GPIO. Posisi kontak fisik dan tegangan belum diverifikasi.
