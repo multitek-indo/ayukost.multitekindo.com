@@ -1,4 +1,7 @@
 import asyncio
+import base64
+import binascii
+import re
 import logging
 import hmac
 from ipaddress import ip_address
@@ -108,7 +111,9 @@ async def security(req: Request, call_next):
                 (origin and origin != ("https://" if SECURE else "http://") + host)):
             return error(403, "Permintaan tidak diizinkan.")
         size = req.headers.get("content-length", "")
-        if not size.isdecimal() or len(size) > 5 or int(size) > 8192:
+        ktp_upload = req.method == "PUT" and re.fullmatch(r"/api/management/occupants/[0-9]+/ktp", req.url.path)
+        limit = 2800000 if ktp_upload else 8192
+        if not size.isdecimal() or len(size) > len(str(limit)) or int(size) > limit:
             return error(413, "Permintaan terlalu besar.")
         if req.headers.get("content-type", "").split(";")[0] != "application/json":
             return error(415, "Format permintaan tidak sesuai.")
@@ -359,7 +364,12 @@ def dashboard(req: Request):
                 status = req.app.state.bridge.status(unit)
                 room["device"] = dict(automatic=unit["automatic"], online=status["online"],
                                       reported=status["reported"], kind=status["kind"])
-        return dict(user=me(user), today=day, now=int(time.time()), rooms=rooms, events=events, mode=mode)
+        locations = dict(con.execute("SELECT room,label FROM room_locations").fetchall())
+        for room in rooms:
+            room["location"] = locations.get(room["id"], "")
+        property_name = con.execute("SELECT name FROM property_settings WHERE id=1").fetchone()[0]
+        return dict(user=me(user), today=day, now=int(time.time()), rooms=rooms, events=events, mode=mode,
+                    property_name=property_name)
 
 
 @app.get("/api/events")
@@ -394,6 +404,8 @@ def save_room(number: int, data: Lease, req: Request):
     with changing(req, number, data) as (con, old, day, actor):
         con.execute("UPDATE rooms SET tenant=?,start=?,grace=?,paid=? WHERE id=?",
                     (name, data.start.isoformat(), data.grace, data.paid, number))
+        con.execute("DELETE FROM occupant_profiles WHERE room=? AND (tenant!=? OR start!=?)",
+                    (number, name, data.start.isoformat()))
         new = details(dict(start=str(data.start), paid=data.paid, grace=data.grace), day)
         label = "Mengubah sewa" if old["start"] else "Menambah penghuni"
         if old["sample"]:
@@ -418,6 +430,7 @@ def end(number: int, data: Version, req: Request):
         if not old["start"]:
             raise HTTPException(400, "Kamar sudah kosong.")
         con.execute("UPDATE rooms SET tenant='',start=NULL,grace=0,paid=0,sample=0 WHERE id=?", (number,))
+        con.execute("DELETE FROM occupant_profiles WHERE room=?", (number,))
         log(con, actor, "Mengakhiri sewa dan mengosongkan kamar", number)
     return {}
 
@@ -575,6 +588,297 @@ def automation(number: int, data: Automation, req: Request):
         con.execute("UPDATE devices SET automatic=? WHERE room=?", (data.automatic, number))
         log(con, user["name"], f"Kamar {number:02d} · MQTT " + ("otomatis" if data.automatic else "pantau"))
     return {}
+
+
+class PropertyName(Payload):
+    name: str = Field(min_length=1, max_length=100)
+
+
+class RoomLocation(Payload):
+    first: int = Field(ge=1, le=60, strict=True)
+    last: int = Field(ge=1, le=60, strict=True)
+    label: str = Field(max_length=80)
+
+
+def management_text(value):
+    value = value.strip()
+    if any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise HTTPException(400, "Teks mengandung karakter tidak valid.")
+    return value
+
+
+@app.get("/api/management/property")
+def property_settings(req: Request):
+    with authorized(req) as (con, _):
+        return dict(con.execute("SELECT name FROM property_settings WHERE id=1").fetchone())
+
+
+@app.put("/api/management/property")
+def save_property(data: PropertyName, req: Request):
+    name = management_text(data.name)
+    if not name:
+        raise HTTPException(400, "Nama kos wajib diisi.")
+    with authorized(req, write=True, admin=True) as (con, user):
+        con.execute("UPDATE property_settings SET name=? WHERE id=1", (name,))
+        log(con, user["name"], "Mengubah nama kos")
+    return {"name": name}
+
+
+@app.get("/api/management/locations")
+def room_locations(req: Request):
+    with authorized(req) as (con, _):
+        return [dict(row) for row in con.execute(
+            """SELECT rooms.id AS room, COALESCE(room_locations.label,'') AS label
+            FROM rooms LEFT JOIN room_locations ON rooms.id=room_locations.room ORDER BY rooms.id""")]
+
+
+@app.put("/api/management/locations")
+def save_locations(data: RoomLocation, req: Request):
+    label = management_text(data.label)
+    if data.first > data.last:
+        raise HTTPException(400, "Rentang kamar tidak valid.")
+    with authorized(req, write=True, admin=True) as (con, user):
+        con.executemany(
+            """INSERT INTO room_locations(room,label) VALUES(?,?)
+            ON CONFLICT(room) DO UPDATE SET label=excluded.label""",
+            ((number, label) for number in range(data.first, data.last+1)))
+        log(con, user["name"], f"Mengatur lokasi kamar {data.first}–{data.last}")
+    return {"updated": data.last-data.first+1}
+
+
+class OccupantRegistration(Lease):
+    phone: str = Field(min_length=1, max_length=40)
+    address: str = Field(min_length=1, max_length=500)
+    family_name: str = Field(min_length=1, max_length=100)
+    family_phone: str = Field(min_length=1, max_length=40)
+
+
+class KtpUpload(Version):
+    image: str = Field(min_length=1, max_length=2796204)
+
+
+def occupant_room(con, number):
+    row = con.execute("SELECT * FROM rooms WHERE id=?", (number,)).fetchone()
+    if not row:
+        raise HTTPException(404, "Kamar tidak ditemukan.")
+    return row
+
+
+@app.get("/api/management/occupants/{number}")
+def occupant_profile(number: int, req: Request):
+    with authorized(req) as (con, _):
+        room = occupant_room(con, number)
+        row = con.execute("""SELECT phone,address,family_name,family_phone,
+            ktp_encrypted IS NOT NULL AS has_ktp FROM occupant_profiles
+            WHERE room=? AND tenant=? AND start=?""",
+            (number, room["tenant"], room["start"])).fetchone()
+        return {"version": room["version"], "tenant": room["tenant"], "start": room["start"],
+                "profile": dict(row) if row else None}
+
+
+@app.put("/api/management/occupants/{number}")
+def register_occupant(number: int, data: OccupantRegistration, req: Request):
+    name = management_text(data.tenant)
+    fields = [management_text(getattr(data, key)) for key in
+              ("phone", "address", "family_name", "family_phone")]
+    if not name or not all(fields) or not date(2000,1,1) <= data.start <= date(2100,12,31):
+        raise HTTPException(400, "Periksa data penghuni.")
+    with changing(req, number, data) as (con, old, day, actor):
+        if old["sample"]:
+            raise HTTPException(409, "Bersihkan data contoh terlebih dahulu.")
+        start = data.start.isoformat()
+        con.execute("DELETE FROM occupant_profiles WHERE room=? AND (tenant!=? OR start!=?)",
+                    (number, name, start))
+        con.execute("UPDATE rooms SET tenant=?,start=?,grace=?,paid=? WHERE id=?",
+                    (name, start, data.grace, data.paid, number))
+        con.execute("""INSERT INTO occupant_profiles(room,tenant,start,phone,address,family_name,family_phone)
+            VALUES(?,?,?,?,?,?,?) ON CONFLICT(room) DO UPDATE SET
+            phone=excluded.phone,address=excluded.address,family_name=excluded.family_name,
+            family_phone=excluded.family_phone""", (number,name,start,*fields))
+        log(con, actor, "Memperbarui registrasi penghuni", number)
+    return {}
+
+
+@app.put("/api/management/occupants/{number}/ktp")
+def upload_ktp(number: int, data: KtpUpload, req: Request):
+    with authorized(req) as (con, _):
+        occupant_room(con, number)
+    try:
+        raw = base64.b64decode(data.image, validate=True)
+    except (ValueError, binascii.Error):
+        raise HTTPException(400, "Encoding foto tidak valid.")
+    if len(raw) > 2097152:
+        raise HTTPException(413, "Maksimum foto 2 MiB.")
+    if raw.startswith(b"\xff\xd8\xff") and raw.endswith(b"\xff\xd9"):
+        mime = "image/jpeg"
+    elif raw.startswith(b"\x89PNG\r\n\x1a\n") and raw.endswith(b"IEND\xaeB`\x82"):
+        mime = "image/png"
+    else:
+        raise HTTPException(400, "Gunakan foto JPEG atau PNG.")
+    encrypted = cipher().encrypt(raw)
+    with changing(req, number, data) as (con, old, day, actor):
+        if not con.execute("""UPDATE occupant_profiles SET ktp_encrypted=?,ktp_type=?
+            WHERE room=? AND tenant=(SELECT tenant FROM rooms WHERE id=?)
+            AND start=(SELECT start FROM rooms WHERE id=?)""",
+            (encrypted,mime,number,number,number)).rowcount:
+            raise HTTPException(409, "Registrasi penghuni terlebih dahulu.")
+        log(con, actor, "Memperbarui foto identitas penghuni", number)
+    return {}
+
+
+@app.get("/api/management/occupants/{number}/ktp")
+def read_ktp(number: int, req: Request):
+    with authorized(req) as (con, _):
+        room = occupant_room(con, number)
+        row = con.execute("""SELECT ktp_encrypted,ktp_type FROM occupant_profiles
+            WHERE room=? AND tenant=? AND start=?""",
+            (number,room["tenant"],room["start"])).fetchone()
+        if not row or not row["ktp_encrypted"]:
+            raise HTTPException(404, "Foto tidak tersedia.")
+        return Response(cipher().decrypt(row["ktp_encrypted"]), media_type=row["ktp_type"],
+                        headers={"Content-Disposition": "attachment", "Cache-Control": "no-store"})
+
+
+class CashflowEntry(Payload):
+    day: date
+    direction: Literal["income", "expense"]
+    amount: int = Field(ge=1, le=1000000000000, strict=True)
+    category: str = Field(min_length=1, max_length=80)
+    description: str = Field(max_length=500)
+
+
+def cashflow_period(start, end):
+    if start is None or end is None:
+        current = today()
+        start = start or current.replace(day=1)
+        end = end or current
+    if not date(2000,1,1) <= start <= end <= date(2100,12,31):
+        raise HTTPException(400, "Periode transaksi tidak valid.")
+    return start.isoformat(), end.isoformat()
+
+
+@app.get("/api/management/cashflow")
+def list_cashflow(req: Request, start: date | None = None, end: date | None = None,
+                  before: int = 0):
+    start, end = cashflow_period(start, end)
+    with authorized(req) as (con, _):
+        totals = dict(con.execute("""SELECT
+            COALESCE(SUM(CASE WHEN direction='income' THEN amount ELSE 0 END),0) AS income,
+            COALESCE(SUM(CASE WHEN direction='expense' THEN amount ELSE 0 END),0) AS expense
+            FROM cashflow WHERE day BETWEEN ? AND ?""", (start,end)).fetchone())
+        rows = [dict(row) for row in con.execute("""SELECT * FROM cashflow
+            WHERE day BETWEEN ? AND ? AND (?=0 OR id<?)
+            ORDER BY id DESC LIMIT 101""", (start,end,before,before))]
+        return {"start":start,"end":end,**totals,"net":totals["income"]-totals["expense"],
+                "entries":rows[:100],"next_before":rows[99]["id"] if len(rows)>100 else None}
+
+
+@app.post("/api/management/cashflow")
+def add_cashflow(data: CashflowEntry, req: Request):
+    category = management_text(data.category)
+    description = management_text(data.description)
+    if not category or not date(2000,1,1) <= data.day <= date(2100,12,31):
+        raise HTTPException(400, "Periksa kategori dan tanggal transaksi.")
+    with authorized(req, write=True) as (con, user):
+        entry = con.execute("""INSERT INTO cashflow(day,direction,amount,category,description,actor,created_at)
+            VALUES(?,?,?,?,?,?,?)""", (data.day.isoformat(),data.direction,data.amount,
+            category,description,user["name"],int(time.time())))
+        log(con,user["name"],f"Mencatat transaksi kas #{entry.lastrowid}")
+        return {"id":entry.lastrowid}
+
+
+def export_cashflow_data(req, start, end):
+    start, end = cashflow_period(start, end)
+    with authorized(req) as (con, _):
+        name = con.execute("SELECT name FROM property_settings WHERE id=1").fetchone()[0]
+        rows = [dict(row) for row in con.execute(
+            "SELECT * FROM cashflow WHERE day BETWEEN ? AND ? ORDER BY day,id LIMIT 5001",
+            (start,end))]
+    if len(rows)>5000:
+        raise HTTPException(413, "Pilih periode lebih pendek (maksimum 5000 transaksi).")
+    income = sum(r["amount"] for r in rows if r["direction"]=="income")
+    expense = sum(r["amount"] for r in rows if r["direction"]=="expense")
+    return name,start,end,rows,income,expense
+
+
+@app.get("/api/management/cashflow/export.xlsx")
+def cashflow_excel(req: Request, start: date | None = None, end: date | None = None):
+    from io import BytesIO
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+    name,start,end,rows,income,expense = export_cashflow_data(req,start,end)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Cashflow"
+    def append(values):
+        ws.append(values)
+        # Force all user-controlled strings to literal text, never spreadsheet formulas.
+        for cell in ws[ws.max_row]:
+            if isinstance(cell.value,str):
+                cell.data_type = "s"
+    append([name])
+    append(["Periode",start,end])
+    append(["Pemasukan",income])
+    append(["Pengeluaran",expense])
+    append(["Arus kas bersih",income-expense])
+    append(["Tanggal","Jenis","Kategori","Deskripsi","Nominal (Rp)","Pengguna"])
+    for r in rows:
+        append([r["day"],"Pemasukan" if r["direction"]=="income" else "Pengeluaran",
+                r["category"],r["description"],r["amount"],r["actor"]])
+    for cell in ws[6]:
+        cell.font = Font(bold=True)
+    for key,width in zip("ABCDEF",(16,18,28,55,22,22)):
+        ws.column_dimensions[key].width = width
+    for row in ws.iter_rows(min_row=7,min_col=5,max_col=5):
+        row[0].number_format = "#,##0"
+    ws.freeze_panes = "A7"
+    ws.auto_filter.ref = f"A6:F{ws.max_row}"
+    out = BytesIO()
+    wb.save(out)
+    return Response(out.getvalue(),media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition":f'attachment; filename="cashflow-{start}-{end}.xlsx"'})
+
+
+@app.get("/api/management/cashflow/export.pdf")
+def cashflow_pdf(req: Request, start: date | None = None, end: date | None = None):
+    from io import BytesIO
+    from xml.sax.saxutils import escape
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.styles import getSampleStyleSheet
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, LongTable, TableStyle
+    name,start,end,rows,income,expense = export_cashflow_data(req,start,end)
+    out = BytesIO()
+    styles = getSampleStyleSheet()
+    normal = styles["BodyText"]
+    normal.fontSize = 8
+    normal.leading = 11
+    def p(value):
+        return Paragraph(escape(str(value)),normal)
+    def rp(value):
+        return "Rp " + format(value,",").replace(",",".")
+    story = [Paragraph(escape(name),styles["Title"]),
+             Paragraph("Laporan arus kas",styles["Heading2"]),
+             p(f"Periode: {start} sampai {end}"),
+             p(f"Pemasukan: {rp(income)} | Pengeluaran: {rp(expense)} | Arus kas bersih: {rp(income-expense)}"),
+             Spacer(1,12)]
+    data = [[p(x) for x in ("Tanggal","Jenis","Kategori","Deskripsi","Nominal","Pengguna")]]
+    for r in rows:
+        data.append([p(x) for x in (r["day"],"Pemasukan" if r["direction"]=="income" else "Pengeluaran",
+                    r["category"],r["description"],rp(r["amount"]),r["actor"])])
+    table = LongTable(data,colWidths=[75,75,125,245,115,105],repeatRows=1)
+    table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#dce5e8")),
+                               ("VALIGN",(0,0),(-1,-1),"TOP"),
+                               ("LINEBELOW",(0,0),(-1,0),0.5,colors.grey),
+                               ("ROWBACKGROUNDS",(0,1),(-1,-1),[colors.white,colors.HexColor("#f3f5f6")])]))
+    story.append(table)
+    def footer(canvas,doc):
+        canvas.setFont("Helvetica",8)
+        canvas.drawRightString(800,20,f"Halaman {doc.page}")
+    SimpleDocTemplate(out,pagesize=landscape(A4),leftMargin=36,rightMargin=36,
+                      topMargin=36,bottomMargin=36).build(story,onFirstPage=footer,onLaterPages=footer)
+    return Response(out.getvalue(),media_type="application/pdf",
+                    headers={"Content-Disposition":f'attachment; filename="cashflow-{start}-{end}.pdf"'})
 
 
 app.mount("/", StaticFiles(directory=WEB, html=True))

@@ -1,5 +1,8 @@
 """A real authenticated TLS Mosquitto, 60 independent MQTT clients and the ASGI app."""
 import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import patch
 import os
 from pathlib import Path
 import secrets
@@ -18,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import app
 import storage
 from billing import today
+import esp_simulator
 from esp_simulator import SimulatedESP
 import mqtt_service
 
@@ -30,6 +34,16 @@ async def exercise(port, password, admin):
     context = ssl.create_default_context()
     nodes = [SimulatedESP(n) for n in range(1, 61)]
     tasks = [asyncio.create_task(node.run("127.0.0.1", port, "qa", password, context)) for node in nodes]
+    # Test-only wire identity emulation on the disposable broker.
+    physical_fixture = False
+
+    def fixture_dumps(reply, *args, **kwargs):
+        if physical_fixture and reply.get("room") == 60:
+            reply = {**reply, "kind": "esp32"}
+        return json.dumps(reply, *args, **kwargs)
+
+    codec = patch.object(esp_simulator, "json", SimpleNamespace(loads=json.loads, dumps=fixture_dumps))
+    codec.start()
     try:
         await asyncio.wait_for(asyncio.gather(*(node.ready.wait() for node in nodes)), 40)
         with TestClient(app.app, base_url="http://127.0.0.1:18960", headers={"X-AyuKost":"1"}) as client:
@@ -67,12 +81,21 @@ async def exercise(port, password, admin):
             await wait_for(lambda u: u[-1]["seen"] >= old_seen and u[-1]["online"])
             start = today().isoformat()
             call("PUT", "rooms/60", dict(tenant="QA", start=start, grace=0, paid=0, version=0))
-            call("PUT", "mqtt/60/mode", dict(automatic=True, version=1, target=False))
+            mode = dict(automatic=True, version=1, target=False)
+            rejected = client.put("/api/mqtt/60/mode", json=mode)
+            assert rejected.status_code == 409, rejected.text
+            assert "ESP32 fisik" in rejected.json()["detail"]
+            assert not call("GET", "mqtt")["devices"][-1]["automatic"]
+            assert all(not node.commands for node in nodes)
+            print("PASS simulator cannot enable automatic mode")
+            physical_fixture = True
+            call("POST", "mqtt/60/test", {})
+            await wait_for(lambda u: u[-1]["online"] and u[-1]["kind"] == "esp32")
+            call("PUT", "mqtt/60/mode", mode)
             call("POST", "rooms/60/extend", dict(version=1))
             await wait_for(lambda u: u[-1]["reported"] is True and u[-1]["ack"])
             # Exercise a real billing boundary without changing the OS clock.
             future = today() + timedelta(days=33)
-            from unittest.mock import patch
             with patch.object(mqtt_service, "today", return_value=future):
                 await wait_for(lambda u: u[-1]["reported"] is False and u[-1]["ack"])
                 call("PUT", "mqtt/60/mode", dict(automatic=False, version=2, target=False))
@@ -89,6 +112,7 @@ async def exercise(port, password, admin):
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        codec.stop()
 
 
 if __name__ == "__main__":
