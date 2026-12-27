@@ -8,7 +8,7 @@ import time
 
 import aiomqtt
 
-from mqtt_service import device_id, topic
+from mqtt_service import device_id, mqtt_connection_options, topic
 
 
 class SimulatedESP:
@@ -22,7 +22,8 @@ class SimulatedESP:
     async def run(self, host, port, user, password, tls):
         n = self.number
         async with aiomqtt.Client(host, port, username=user, password=password,
-                                 identifier=f"ayu-simulator-{n:02d}", tls_context=tls, timeout=12) as client:
+                                 identifier=f"ayu-simulator-{n:02d}", tls_context=tls, timeout=12,
+                                 **mqtt_connection_options({"tls": tls is not None, "port": port})) as client:
             await client.subscribe(topic(n, "cmd"), qos=1)
             self.ready.set()
             async for msg in client.messages:

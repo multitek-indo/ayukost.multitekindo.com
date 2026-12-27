@@ -83,9 +83,10 @@ function deviceStatus(d) {
       ${pair('ACK perintah',d.ack?messageTime(d.ack):'—')}</dl>
     <div class="topics"><small>Perintah</small><code>${d.cmd}</code><small>Balasan</small><code>${d.state}</code></div>
     ${d.sample?'<p>Data contoh hanya dapat dipantau.</p>':''}
+    ${d.online && d.kind!=='esp32'?'<p>Perangkat uji hanya dapat dipantau. Mode otomatis memerlukan ESP32 fisik.</p>':''}
     <div class="actions"><button class="secondary" ${action('probe',d.room)} ${d.connected?'':'disabled'}>Uji balasan</button>
     <button class="${d.automatic?'dangerText':'primary'}" ${action('modeConfirm',d.room)}
-      ${!d.automatic&&(!d.online||d.sample)?'disabled':''}>${d.automatic?'Hentikan otomatis':'Aktifkan otomatis'}</button></div>`;
+      ${!d.automatic&&(!d.online||d.kind!=='esp32'||d.sample)?'disabled':''}>${d.automatic?'Hentikan otomatis':'Aktifkan otomatis'}</button></div>`;
 }
 function deviceDialog(d) {
   modal(`Kamar ${num(d.room)} · MQTT`,`<div id="deviceStatus" data-number="${d.room}">${deviceStatus(d)}</div>

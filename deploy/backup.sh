@@ -24,4 +24,8 @@ with closing(sqlite3.connect("file:/var/lib/ayukost/ayukost.sqlite3?mode=ro", ur
             sys.exit("Pemeriksaan integritas gagal.")
 PY
 install -m 0600 "$data/broker.key" "$destination/broker.key"
+(
+    cd "$destination"
+    sha256sum ayukost.sqlite3 broker.key > SHA256SUMS
+)
 printf 'Salinan lokal tersimpan di %s\n' "$destination"

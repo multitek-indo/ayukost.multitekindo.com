@@ -2,16 +2,20 @@
 
 ## Pembaruan di VPS yang sudah aktif
 
-Versi ini memperbarui cabang `feat/ayukost-dashboard`. Jangan jalankan installer baru pada VPS yang sudah berisi data. Lakukan pembaruan dari terminal interaktif sebagai root.
+Sumber rilis adalah `main`. Gunakan Python 3.11 atau lebih baru. Jangan jalankan installer baru pada VPS yang sudah berisi data. Lakukan pembaruan dari terminal interaktif sebagai root.
 
 ```bash
 cd /opt/ayukost-src &&
-git status --short &&
-git pull --ff-only origin feat/ayukost-dashboard &&
+test -z "$(git status --porcelain)" &&
+git fetch origin refs/heads/main:refs/remotes/origin/main &&
+git merge-base --is-ancestor HEAD origin/main &&
+git switch main &&
+git merge --ff-only origin/main &&
+test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" &&
 bash deploy/upgrade.sh
 ```
 
-Isikan **password sementara untuk reset pengelola** yang sudah disepakati dua kali. Tidak ada password tetap yang dipublikasikan di repo. Perintah tidak mengubah password admin atau pengelola yang ada. Menetapkan ulang password sementara membatalkan kode reset yang masih tertunda.
+Jika `git switch main` gagal karena checkout hanya memiliki satu cabang lokal, gunakan `git switch --track -c main origin/main` setelah memverifikasi riwayat. Jika ada perubahan lokal atau riwayat menyimpang, hentikan pembaruan untuk pemeriksaan. Saat konfigurasi reset belum ada, isikan **password sementara untuk reset pengelola** dua kali. Jika sudah ada, pembaruan mempertahankan konfigurasi dan kode reset yang masih berlaku.
 
 Skrip menyiapkan Python secara terpisah, membuat salinan SQLite dan kunci broker, menambahkan tabel/kolom yang diperlukan, menyimpan runtime sebelumnya lalu memulai ulang hanya AyuKost. Konfigurasi tambahan systemd untuk Cloudflare tetap dipakai. Pada kegagalan pemeriksaan HTTP setelah pergantian, skrip mengembalikan runtime dan unit lama. Database dipertahankan karena perubahan skema bersifat aditif. Broker lama belum aktif sampai super admin menyimpan ulang. Pada pembaruan berikutnya, profil yang telah diaktifkan tetap aktif.
 
@@ -22,12 +26,12 @@ curl -fsS https://ayukost.multitekindo.com/api/health
 journalctl -u ayukost.service -n 25 --no-pager
 ```
 
-Periksa `"release":"mqtt-1"`. Mode awal `simulation` normal jika belum ada broker yang diaktifkan. Muat ulang halaman dengan Ctrl+F5. Untuk kembali ke aplikasi sebelumnya, jalankan `bash /opt/ayukost-src/deploy/upgrade.sh --rollback` sekali dari terminal root. Rollback menghentikan koneksi MQTT jika versi sebelumnya hanya mendukung simulasi. Kode reset yang masih aktif tidak bisa diselesaikan pada versi lama. Selesaikan pemulihan akun sebelum rollback terencana.
+Periksa `"version":"1.2.1"`. Penanda `"release":"mqtt-1"` dipertahankan untuk kompatibilitas. Mode awal `simulation` normal jika belum ada broker yang diaktifkan. Muat ulang halaman dengan Ctrl+F5. Untuk kembali ke aplikasi sebelumnya, jalankan `bash /opt/ayukost-src/deploy/upgrade.sh --rollback` sekali dari terminal root. Rollback menghentikan koneksi MQTT jika versi sebelumnya hanya mendukung simulasi. Kode reset yang masih aktif tidak bisa diselesaikan pada versi lama. Selesaikan pemulihan akun sebelum rollback terencana.
 
 ## Konfigurasi broker
 
-1. Gunakan broker MQTT TCP yang dapat diakses dari VPS dan jaringan ESP. Gunakan broker atau ruang topik terisolasi per instalasi. Rute HTTPS Cloudflare untuk dashboard tidak menyediakan layanan broker.
-2. Masuk sebagai super admin. Di **Koneksi MQTT → Broker utama**, isi hostname tanpa skema, port, username, dan password akun dashboard di broker. Aktifkan TLS, umumnya port 8883. Koneksi tanpa TLS hanya diterima untuk IP loopback di VPS. Untuk CA privat, instal CA pada trust store VPS dan ESP. Jangan mematikan verifikasi sertifikat.
+1. Gunakan broker MQTT TLS atau WSS yang dapat diakses dari VPS dan jaringan ESP. Gunakan broker atau ruang topik terisolasi per instalasi. Rute HTTPS Cloudflare untuk dashboard tidak menyediakan layanan broker.
+2. Masuk sebagai super admin. Di **Koneksi MQTT → Broker utama**, isi hostname tanpa skema, port, username, dan password akun dashboard di broker. Aktifkan TLS. Port 443 memilih WebSocket Secure pada jalur `/mqtt`, sedangkan 8883 memakai MQTT TCP dengan TLS. Untuk EMQX di balik proxy WSS, pastikan jalur dan port cocok dengan sisi publik proxy. Koneksi tanpa TLS hanya diterima untuk IP loopback di VPS. Untuk CA privat, instal CA pada trust store VPS dan ESP. Jangan mematikan verifikasi sertifikat.
 3. Klik **Simpan & hubungkan**. Seluruh kamar yang mengikuti profil ini masuk mode pantau. Angka broker menunjukkan jumlah kamar yang jalur MQTT-nya tersambung. Kamar dengan profil utama memakai satu koneksi bersama. Tiap profil khusus punya koneksi sendiri.
 4. Untuk mengatur koneksi terpisah, pilih nomor kamar lalu **Atur broker khusus**. Menghapus profil khusus mengembalikan kamar ke broker utama dalam mode pantau. Menghapus profil utama tidak memutus profil khusus.
 5. Periksa **Perangkat online**. Hanya balasan yang sesuai dengan ID permintaan aktif, ID perangkat, nomor kamar, topik dan jenis permintaan yang diterima. Balasan lama atau retained diabaikan. Tombol **Uji balasan** mengantrekan ping tanpa mengubah output.
@@ -68,7 +72,7 @@ JSON UTF-8, waktu Unix milidetik dan jam perangkat tersinkronisasi. Dashboard me
 {"room":1,"device":"ayukost-esp-01","id":"51579bcaaaf14f6408113380","op":"set","kind":"bench","on":true}
 ```
 
-Jenis `sim` untuk simulator Python, `bench` untuk firmware uji, `esp32` untuk firmware lapangan yang dikembangkan terpisah. Waktu tunggu 12 detik, ping berkala 30 detik, pemeriksaan jadwal sekitar 2 detik, pembaruan halaman MQTT 5 detik. Jika tidak menerima ACK, server menandai status tidak diketahui dan meminta status kembali. Jika broker terputus, koneksi dicoba ulang dengan jeda bertahap sampai 60 detik.
+Jenis `sim` untuk simulator Python, `bench` untuk firmware uji, `esp32` untuk firmware lapangan. Kolom `kind` adalah laporan klien. Validasi identitas dan ACL di broker tetap diperlukan. Waktu tunggu 12 detik, ping berkala 30 detik, pemeriksaan jadwal sekitar 2 detik, pembaruan halaman MQTT 5 detik. Jika tidak menerima ACK, server menandai status tidak diketahui dan meminta status kembali. Jika broker terputus, koneksi dicoba ulang dengan jeda bertahap sampai 60 detik.
 
 ## Simulasikan 60 ESP melalui broker uji
 
@@ -80,11 +84,11 @@ runuser -u ayukost -- .venv/bin/python -B esp_simulator.py \
   --host mqtt.example.com --port 8883 --user simulator --first 1 --last 60
 ```
 
-Untuk uji satu kamar, set `--first 1 --last 1`. Jangan menjalankan simulator pada topik yang sama dengan ESP fisik. Coba kamar noncontoh yang kosong. Aktifkan mode otomatis, masukkan sewa hari ini dengan 0 bulan dan 0 hari kompensasi, lalu lanjutkan satu periode. Periksa balasan ON. Akhiri sewa uji untuk memeriksa OFF. Hentikan simulator dengan Ctrl+C. Pengujian integrasi dalam CI memakai Mosquitto temporer dengan sertifikat uji dan 60 klien berbeda.
+Untuk uji satu kamar, set `--first 1 --last 1`. Jangan menjalankan simulator pada topik yang sama dengan ESP fisik. Pada port 443 dengan TLS, simulator juga menggunakan WSS `/mqtt`. Pastikan 60 kamar online dan uji balasan. Simulator dan perangkat bench hanya dapat dipantau. Server menolak aktivasi otomatis untuk keduanya. Hentikan simulator dengan Ctrl+C. Pengujian integrasi dalam CI memakai Mosquitto temporer dengan sertifikat uji dan 60 klien berbeda.
 
 ## ESP32 uji
 
-Buka folder `firmware` menggunakan PlatformIO. Untuk setiap papan, salin `src/secrets.example.h` ke `src/secrets.h` dan isi ROOM 1–60, Wi-Fi, broker TLS, akun khusus perangkat, serta root CA PEM yang benar. Jangan masukkan file rahasia ke Git. Build, upload dan buka serial monitor 115200 pada komputer yang tersambung ke ESP32.
+Target PlatformIO hanya mengompilasi `src/main.cpp` untuk MQTT TCP dengan TLS. Berkas `src/AyuKost V1.0.cpp` merupakan controller WSS terpisah untuk Arduino-ESP32 3.x. Jangan gabungkan dua entry point atau menganggap build bench memvalidasi controller lapangan. Buka folder `firmware` menggunakan PlatformIO. Untuk setiap papan, salin `src/secrets.example.h` ke `src/secrets.h` dan isi ROOM 1–60, Wi-Fi, broker TLS, akun khusus perangkat, serta root CA PEM yang benar. Jangan masukkan file rahasia ke Git. Build, upload dan buka serial monitor 115200 pada komputer yang tersambung ke ESP32.
 
 ```bash
 cd firmware

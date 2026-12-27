@@ -237,7 +237,7 @@ function cashRows(rows){
 function cashflowPage(c){
   const q='?'+new URLSearchParams({start:c.start,end:c.end}).toString();
   return `<section class="panel spacious"><div class="panelTitle"><h2>Arus kas</h2><button class="primary" ${action('cashAdd')}>Tambah transaksi</button></div>
-  <form id="cashFilter"><div class="pair"><label>Dari<input name="start" type="date" required value="${esc(c.start)}"></label><label>Sampai<input name="end" type="date" required value="${esc(c.end)}"></label></div><button class="secondary">Terapkan periode</button></form>
+  <form id="cashFilter"><div class="pair"><label>Dari<input name="start" type="date" min="2000-01-01" max="2100-12-31" required value="${esc(c.start)}"></label><label>Sampai<input name="end" type="date" min="2000-01-01" max="2100-12-31" required value="${esc(c.end)}"></label></div><button class="secondary">Terapkan periode</button></form>
   <dl>${pair('Pemasukan',rupiah(c.income))}${pair('Pengeluaran',rupiah(c.expense))}${pair('Arus kas bersih periode',rupiah(c.net))}</dl>
   <div class="actions"><a class="secondary" href="/api/management/cashflow/export.xlsx${esc(q)}" download>Export Excel</a><a class="secondary" href="/api/management/cashflow/export.pdf${esc(q)}" download>Export PDF</a></div>
   <div class="tableWrap"><table><thead><tr><th>Tanggal</th><th>Jenis</th><th>Kategori</th><th>Deskripsi</th><th>Nominal</th><th>Pengguna</th></tr></thead><tbody id="cashRows">${cashRows(c.entries)}</tbody></table></div>
@@ -254,6 +254,7 @@ async function occupantForm(r){
   if(!r) return toast('Tidak ada kamar kosong.');
   if(r.sample) return leaseForm(r);
   const result=await api('management/occupants/'+r.id);
+  if(result.version!==r.version || result.sample) throw Error('Data kamar telah berubah. Buka kembali detailnya.');
   const p=result.profile||{};
   const field=(name,label,max)=>`<label>${label}<input name="${name}" required maxlength="${max}" value="${esc(p[name])}"></label>`;
   modal('Registrasi · '+label(r),`<form id="occupantForm" data-version="${result.version}">
@@ -261,9 +262,9 @@ async function occupantForm(r){
   <label>Nama penghuni<input name="tenant" required maxlength="64" value="${esc(result.tenant)}"></label>
   ${field('phone','Nomor HP',40)}${field('address','Alamat asal',500)}${field('family_name','Nama keluarga / orang tua',100)}${field('family_phone','Nomor HP keluarga',40)}
   <label>Tanggal masuk<input name="start" type="date" required value="${esc(result.start||data.today)}"></label>
-  <div class="pair"><label>Kompensasi (hari)<input name="grace" type="number" min="0" max="31" required value="${r.start?r.grace:3}"></label><label>Bulan dibayar<input name="paid" type="number" min="0" max="1200" required value="${r.paid||0}"></label></div>
-  <label>Foto KTP (JPEG/PNG, maks. 2 MiB)<input name="ktp" type="file" accept="image/jpeg,image/png"></label>
-  ${p.has_ktp?`<a href="/api/management/occupants/${r.id}/ktp" download>Unduh foto KTP tersimpan</a>`:''}
+  <div class="pair"><label>Kompensasi (hari)<input name="grace" type="number" min="0" max="31" required value="${result.start?result.grace:3}"></label><label>Bulan dibayar<input name="paid" type="number" min="0" max="1200" required value="${result.paid}"></label></div>
+  <label>Foto KTP (JPEG/PNG, maks. 2 MiB dan 16 MP)<input name="ktp" type="file" accept="image/jpeg,image/png"></label>
+  ${p.has_ktp?`<a href="/api/management/occupants/${r.id}/ktp?version=${result.version}" download="ktp-kamar-${num(r.id)}">Unduh foto KTP tersimpan</a>`:''}
   <button class="primary wide">Simpan registrasi</button></form>`);
 }
 async function render() {
@@ -462,7 +463,7 @@ async function click(button) {
     case 'room': return roomDetail(r);
     case 'roomLog': eventRoom=r.id; return go('logs');
     case 'add': return modal('Pilih kamar kosong', `<form id="chooseOccupant"><label>Kamar<select name="room">${data.rooms.filter(x=>!x.start).map(x=>`<option value="${x.id}">Kamar ${num(x.id)} · ${esc(x.location||'')}</option>`).join('')}</select></label><button class="primary wide">Lanjutkan</button></form>`);
-    case 'occupant': return occupantForm(r);
+    case 'occupant': return occupantForm(button.form?.id==='leaseForm' ? roomById(button.form.elements.room.value) : r);
     case 'cashAdd': return cashForm();
     case 'cashMore': { const result=await api('management/cashflow'+cashQuery(id)); $('#cashRows').insertAdjacentHTML('beforeend',cashRows(result.entries)); button.hidden=!result.next_before; button.dataset.id=result.next_before||''; return; }
     case 'edit': return leaseForm(r);
@@ -473,7 +474,7 @@ async function click(button) {
         Pastikan pembayaran satu bulan telah diterima. Jatuh tempo berubah dari <b>${fmt(r.due)}</b> menjadi <b>${fmt(r.next_due)}</b>.
         <br><br>${note}`,'paid',id,'Konfirmasi pembayaran');
     }
-    case 'end': return confirmBox('Akhiri sewa',`Kosongkan ${label(r)} milik ${esc(r.tenant)}? Target listrik akan menjadi OFF dan jadwal dihapus. Riwayat tetap tersimpan.`,'vacate',id,'Akhiri sewa',true);
+    case 'end': return confirmBox('Akhiri sewa',`Kosongkan ${label(r)} milik ${esc(r.tenant)}? Target listrik akan menjadi OFF dan jadwal, profil, serta foto KTP penghuni dihapus. Riwayat tetap tersimpan.`,'vacate',id,'Akhiri sewa',true);
     case 'paid':
     case 'vacate':
       await api(`rooms/${id}/${key==='paid'?'extend':'end'}`,'POST',{version:r.version});
@@ -510,6 +511,10 @@ async function click(button) {
     }
   }
 }
+function confirmIdentityChange(room, fields) {
+  return !room.start || (room.tenant===fields.tenant.trim() && room.start===fields.start) ||
+    window.confirm('Mengubah nama atau tanggal masuk menghapus profil dan foto KTP lama. Untuk penghuni baru, akhiri sewa dahulu. Lanjutkan koreksi data?');
+}
 async function submit(form) {
   const inputs = Object.fromEntries(new FormData(form));
   switch (form.id) {
@@ -529,20 +534,39 @@ async function submit(form) {
       const r=roomById(form.elements.room.value);
       const payload={tenant:inputs.tenant.trim(), start:inputs.start, grace:+inputs.grace,
         paid:+inputs.paid,version:r.version};
+      if(!confirmIdentityChange(r, payload)) return;
       await api('rooms/'+r.id,'PUT',payload);
       return changed('Sewa kamar '+num(r.id)+' disimpan.');
     }
     case 'propertyForm': await api('management/property','PUT',inputs); return changed('Nama kos disimpan.');
     case 'locationForm': await api('management/locations','PUT',{first:+inputs.first,last:+inputs.last,label:inputs.label}); return changed('Lokasi kamar disimpan.');
-    case 'cashFilter': cashStart=inputs.start; cashEnd=inputs.end; return render();
-    case 'cashForm': await api('management/cashflow','POST',{...inputs,amount:+inputs.amount}); return changed('Transaksi dicatat.');
+    case 'cashFilter': {
+      if (inputs.start > inputs.end) throw Error('Tanggal akhir harus sama atau setelah tanggal awal.');
+      const previous=[cashStart,cashEnd];
+      cashStart=inputs.start; cashEnd=inputs.end;
+      try { await render(); } catch(err) {
+        if (data) [cashStart,cashEnd]=previous;
+        throw err;
+      }
+      return;
+    }
+    case 'cashForm': {
+      form.dataset.requestId ||= crypto.randomUUID();
+      await api('management/cashflow','POST',{...inputs,amount:+inputs.amount,request_id:form.dataset.requestId});
+      if (inputs.day < (cashStart||data.today.slice(0,8)+'01') || inputs.day > (cashEnd||data.today)) {
+        cashStart=cashEnd=inputs.day;
+      }
+      return changed('Transaksi dicatat.');
+    }
     case 'chooseOccupant': return occupantForm(roomById(inputs.room));
     case 'occupantForm': {
       const number=+form.elements.room.value;
       const version=+form.dataset.version;
+      if(!confirmIdentityChange(roomById(number), inputs)) return;
       const file=form.elements.ktp.files[0];
       let image;
       if(file){
+        if(!file.size) throw Error('Foto kosong. Pilih file lain.');
         if(file.size>2097152) throw Error('Foto maksimum 2 MiB.');
         image=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(',')[1]);reader.onerror=()=>reject(Error('Foto gagal dibaca.'));reader.readAsDataURL(file);});
       }
@@ -550,7 +574,14 @@ async function submit(form) {
       await api('management/occupants/'+number,'PUT',{...payload,grace:+inputs.grace,paid:+inputs.paid,version});
       if(image){
         try {await api('management/occupants/'+number+'/ktp','PUT',{image,version:version+1});}
-        catch(err){await refresh();await occupantForm(roomById(number));throw Error('Registrasi tersimpan, foto belum tersimpan: '+err.message);}
+        catch(err){
+          if (!data) throw err;
+          await refresh();
+          const saved = data && roomById(number);
+          if(saved?.version===version+1) await occupantForm(saved);
+          else dialog.close();
+          throw Error('Registrasi tersimpan. Periksa ulang foto sebelum mencoba lagi. '+err.message);
+        }
       }
       return changed('Registrasi penghuni disimpan.');
     }
@@ -581,7 +612,24 @@ async function run(task) {
   } finally { busy=false; }
 }
 document.querySelectorAll('[data-icon]').forEach(el => el.innerHTML=icon(el.dataset.icon));
+async function downloadFile(link) {
+  const response = await fetch(link.href, {cache:'no-store'});
+  if (response.status===401) signedOut();
+  if (!response.ok) {
+    const problem = await response.json().catch(()=>null);
+    throw Error(problem?.detail || 'Unduhan gagal. Periksa koneksi dan coba lagi.');
+  }
+  const blob = await response.blob();
+  const file = document.createElement('a');
+  const extension = blob.type==='image/png' ? '.png' : '.jpg';
+  file.download = response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1] || link.download+extension;
+  file.href = URL.createObjectURL(blob);
+  file.click();
+  setTimeout(()=>URL.revokeObjectURL(file.href), 30000);
+}
 document.addEventListener('click',event => {
+  const link=event.target.closest('a[download]');
+  if (link) { event.preventDefault(); run(()=>downloadFile(link)); return; }
   const button=event.target.closest('[data-action]');
   if (button) { event.preventDefault(); run(()=>click(button)); }
 });

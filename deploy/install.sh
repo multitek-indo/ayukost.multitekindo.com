@@ -22,8 +22,8 @@ PY
 for program in python3 ss curl systemctl useradd runuser install getent; do
     command -v "$program" >/dev/null || fail "$program belum tersedia."
 done
-python3 -c 'import sys, ensurepip, sqlite3, hashlib; assert sys.version_info >= (3,10) and hasattr(hashlib,"scrypt")' ||
-    fail 'Perlu Python >= 3.10, python3-venv, sqlite3 dan scrypt.'
+python3 -c 'import sys, ensurepip, sqlite3, hashlib; assert sys.version_info >= (3,11) and hasattr(hashlib,"scrypt")' ||
+    fail 'Perlu Python >= 3.11, python3-venv, sqlite3 dan scrypt.'
 check_port
 if [[ ${1:-} == --check ]]; then
     echo "Prasyarat aplikasi dan port 127.0.0.1:$PORT tersedia. Tidak ada perubahan."
@@ -56,7 +56,7 @@ python3 -m venv "$APP/.venv"
 "$APP/.venv/bin/python" -m pip check
 (
     cd "$APP"
-    .venv/bin/python -B -c 'import app, uvicorn, cryptography, aiomqtt'
+    .venv/bin/python -B -c 'import app, uvicorn, cryptography, aiomqtt, PIL.Image, openpyxl, reportlab'
     AYUKOST_DATA="$APP/state" .venv/bin/python -B storage.py init
     AYUKOST_DATA="$APP/state" .venv/bin/python -B storage.py reset-default
 )

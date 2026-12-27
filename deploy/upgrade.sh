@@ -44,6 +44,8 @@ fi
 [[ -f "$APP/app.py" && -x "$APP/.venv/bin/python" ]] || fail 'Runtime lama tidak lengkap.'
 systemctl is-active --quiet ayukost.service || fail 'Pastikan layanan lama berjalan.'
 [[ $(realpath .) != "$(realpath "$APP")" ]] || fail 'Jalankan dari checkout Git.'
+python3 -c 'import sys, ensurepip, sqlite3, hashlib; assert sys.version_info >= (3,11) and hasattr(hashlib,"scrypt")' ||
+    fail 'Perlu Python >= 3.11, python3-venv, sqlite3 dan scrypt.'
 release=$(mktemp -d /opt/ayukost-release.XXXXXXXX)
 backup=$(mktemp -d /opt/ayukost-backup.XXXXXXXX)
 switched=0
@@ -78,9 +80,9 @@ install -m 0644 "$UNIT" "$backup/unit"
 bash deploy/backup.sh
 (
     cd "$release"
-    runuser -u ayukost -- env AYUKOST_DATA="$DATA" .venv/bin/python -B -c 'import app, aiomqtt; app.cipher()'
+    runuser -u ayukost -- env AYUKOST_DATA="$DATA" .venv/bin/python -B -c 'import app, aiomqtt, PIL.Image, openpyxl, reportlab; app.cipher()'
     # Only additive migration while the existing service is still running.
-    runuser -u ayukost -- env AYUKOST_DATA="$DATA" .venv/bin/python -B storage.py reset-default
+    runuser -u ayukost -- env AYUKOST_DATA="$DATA" .venv/bin/python -B storage.py upgrade
 )
 systemctl stop ayukost.service
 stopped=1
@@ -90,9 +92,9 @@ ln -s "$release" "$APP"
 install -m 0644 deploy/ayukost.service "$UNIT"
 systemctl daemon-reload
 systemctl start ayukost.service
-health '"release":"mqtt-1"' || fail 'Pemeriksaan HTTP gagal.'
+health '"version":"1.2.1"' || fail 'Pemeriksaan HTTP gagal.'
 printf '%s\n' "$backup" > "$BACK/last-runtime.new"
 mv -T "$BACK/last-runtime.new" "$BACK/last-runtime"
-echo 'AyuKost MQTT aktif. Drop-in systemd termasuk Cloudflare dipertahankan.'
+echo 'AyuKost 1.2.1 aktif. Drop-in systemd termasuk Cloudflare dipertahankan.'
 curl -fsS --noproxy '*' http://127.0.0.1:18960/api/health
 echo

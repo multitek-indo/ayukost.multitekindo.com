@@ -180,6 +180,10 @@ def migrate():
             category TEXT NOT NULL, description TEXT NOT NULL,
             actor TEXT NOT NULL, created_at INTEGER NOT NULL)""")
         con.execute("CREATE INDEX IF NOT EXISTS cashflow_day ON cashflow(day,id)")
+        if "request_id" not in {r["name"] for r in con.execute("PRAGMA table_info(cashflow)")}:
+            con.execute("ALTER TABLE cashflow ADD COLUMN request_id TEXT")
+        con.execute("""CREATE UNIQUE INDEX IF NOT EXISTS cashflow_request
+                       ON cashflow(actor,request_id) WHERE request_id IS NOT NULL""")
         con.execute("INSERT OR IGNORE INTO devices(room) SELECT id FROM rooms")
         if con.execute("SELECT count(*) FROM devices").fetchone()[0] != ROOM_COUNT:
             raise RuntimeError("Jumlah perangkat tidak sesuai dengan kamar")
@@ -197,7 +201,13 @@ def set_reset_default(password):
 if __name__ == "__main__":
     import getpass
     import sys
-    if sys.argv[1:] == ["reset-default"]:
+    if sys.argv[1:] == ["upgrade"]:
+        migrate()
+        with db() as con:
+            configured = con.execute("SELECT 1 FROM reset_config WHERE id=1").fetchone()
+        if configured:
+            sys.exit(0)
+    if sys.argv[1:] in (["reset-default"], ["upgrade"]):
         temporary = getpass.getpass("Password sementara untuk reset pengguna: ")
         if temporary != getpass.getpass("Ulangi password sementara: "):
             sys.exit("Kata sandi tidak sama.")
@@ -205,7 +215,7 @@ if __name__ == "__main__":
         set_reset_default(temporary)
         sys.exit(0)
     if sys.argv[1:] != ["init"]:
-        sys.exit("Gunakan python storage.py init")
+        sys.exit("Gunakan python storage.py init, upgrade atau reset-default")
     pwd = getpass.getpass("Kata sandi awal admin (12–128 karakter): ")
     if pwd != getpass.getpass("Ulangi kata sandi: "):
         sys.exit("Kata sandi tidak sama.")

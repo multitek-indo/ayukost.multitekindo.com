@@ -2,22 +2,25 @@
 
 Dasbor 60 kamar × 900 VA, satu ESP32 per kamar. MQTT dua arah mendukung profil utama dan profil per kamar. Target mengikuti kalender WIB. Laporan perangkat dan target ditampilkan terpisah. Daya 900 VA adalah kapasitas nominal.
 
+**[Instalasi VPS produksi dan migrasi dari LAB](docs/VPS-PRODUKSI.md)** · [Catatan versi 1.2.1](docs/MANAGEMENT-V1.2.md)
+
 **Sudah terpasang di VPS?** Gunakan [panduan pembaruan, MQTT, simulator ESP32 dan reset password](docs/MQTT.md). Jangan menjalankan installer awal lagi.
 
 ## Instalasi pertama di VPS
 
-Gunakan Debian atau Ubuntu dengan systemd, Python 3.10+ dan terminal interaktif. Proses memakai satu worker Uvicorn, SQLite lokal dan aset web lokal. Tidak perlu Docker, Node.js, layanan database terpisah atau CDN. Host harus bisa mengakses GitHub dan PyPI.
+Gunakan Debian atau Ubuntu dengan systemd, Python 3.11+ dan terminal interaktif. Proses memakai satu worker Uvicorn, SQLite lokal dan aset web lokal. Tidak perlu Docker, Node.js, layanan database terpisah atau CDN. Host harus bisa mengakses GitHub dan PyPI.
 
 Jika paket prasyarat belum tersedia, pasang paket yang kurang. Installer tidak melakukan upgrade sistem.
 
 ```bash
-sudo apt-get install -y git python3-venv curl iproute2
+sudo apt-get update
+sudo apt-get install -y git python3 python3-venv curl iproute2 ca-certificates util-linux passwd
 ```
 
-Untuk memasang versi uji dari PR, jalankan sekali di VPS. Pilih lokasi checkout berbeda dari direktori instalasi `/opt/ayukost`.
+Gunakan cabang utama `main` untuk instalasi baru. Pilih lokasi checkout berbeda dari direktori instalasi `/opt/ayukost`.
 
 ```bash
-git clone --single-branch --branch feat/ayukost-dashboard https://github.com/multitek-indo/ayukost.multitekindo.com.git ~/ayukost-src &&
+git clone --single-branch --branch main https://github.com/multitek-indo/ayukost.multitekindo.com.git ~/ayukost-src &&
 cd ~/ayukost-src &&
 bash deploy/install.sh --check &&
 sudo bash deploy/install.sh
@@ -36,7 +39,7 @@ curl -fsS --noproxy '*' http://127.0.0.1:18960/api/health
 sudo journalctl -u ayukost.service -n 30 --no-pager
 ```
 
-Hasil yang diharapkan adalah `active`, listener `127.0.0.1:18960`, dan `{"service":"ayukost","mode":"simulation","release":"mqtt-1"}`.
+Hasil yang diharapkan adalah `active`, listener `127.0.0.1:18960`, dan `{"service":"ayukost","mode":"simulation","release":"mqtt-1","version":"1.2.1"}`.
 
 **Akses dari laptop**
 
@@ -78,26 +81,28 @@ Buka [http://127.0.0.1:18960](http://127.0.0.1:18960). Jika 18960 sudah digunaka
 | Fitur | Super admin | Pengelola |
 | --- | --- | --- |
 | Kamar, sewa, pembayaran, jadwal dan riwayat kamar | Ya | Ya |
+| Data penghuni, foto KTP, transaksi kas dan ekspor | Ya | Ya |
+| Nama kos dan lokasi kamar | Ya | Tidak |
 | Tema dan kata sandi sendiri | Ya | Ya |
 | Tambah dan nonaktifkan pengelola, riwayat administrasi | Ya | Tidak |
 | Pengaturan broker dan muat/hapus data contoh secara massal | Ya | Tidak |
 
 Super admin mengatur host, port, pengguna, TLS, dan kata sandi di **Koneksi MQTT**. Simpan untuk menghubungkan perangkat dalam mode pantau. Aktivasi otomatis dilakukan terpisah per kamar. API tidak mengembalikan kata sandi. Saat tujuan berubah, masukkan ulang kata sandi atau hapus konfigurasi sebelumnya. Gunakan kredensial uji selama tahap ini.
 
-Kata sandi akun disimpan sebagai hash scrypt. Sesi berumur 8 jam. Aplikasi membatasi percobaan login dan perubahan kata sandi yang gagal secara global. Cookie menggunakan HttpOnly dan SameSite Strict. Instalasi awal dikhususkan untuk SSH port forwarding. Sebelum integrasi domain, ganti kata sandi uji, siapkan HTTPS, batasi host dengan `AYUKOST_HOSTS` dan aktifkan `AYUKOST_HTTPS=1` untuk cookie Secure. Pengaturan proxy belum termasuk tahap ini.
+Kata sandi akun disimpan sebagai hash scrypt. Sesi berumur 8 jam. Aplikasi membatasi percobaan login dan perubahan kata sandi yang gagal secara global. Cookie menggunakan HttpOnly dan SameSite Strict. Instalasi awal dikhususkan untuk SSH port forwarding. Sebelum integrasi domain, ganti kata sandi uji, siapkan HTTPS, batasi host dengan `AYUKOST_HOSTS` dan aktifkan `AYUKOST_HTTPS=1` untuk cookie Secure. Lihat [panduan HTTPS dan Cloudflare Tunnel](docs/VPS-PRODUKSI.md).
 
 ## Operasi dan pemulihan
 
 | Komponen | Lokasi atau batas |
 | --- | --- |
 | Aplikasi dan lingkungan Python | `/opt/ayukost` |
-| SQLite dan kunci Fernet broker | `/var/lib/ayukost/ayukost.sqlite3` dan `/var/lib/ayukost/broker.key` |
+| SQLite dan kunci Fernet untuk MQTT dan foto KTP | `/var/lib/ayukost/ayukost.sqlite3` dan `/var/lib/ayukost/broker.key` |
 | Unit dan akun terpisah | `/etc/systemd/system/ayukost.service` dan `ayukost` |
 | Batas systemd | CPUQuota 40% dari satu inti, MemoryHigh 192 MiB, MemoryMax 256 MiB, TasksMax 48, Nice 10, IOWeight 10 |
 
 Batas adalah konfigurasi layanan. Beban aktual bergantung pada VPS. Periksa penggunaan dengan `systemctl show ayukost.service -p MemoryCurrent -p CPUUsageNSec -p TasksCurrent`.
 
-Cadangkan dari direktori checkout dengan `sudo bash deploy/backup.sh`. Skrip menggunakan SQLite backup API, menghapus sesi dari salinan, memeriksa integritas lalu menyalin kunci ke direktori privat baru di `/var/backups/ayukost`. Salinan lokal memuat data penghuni serta kunci yang dapat membuka kredensial broker. Simpan cadangan terpisah secara terenkripsi dan jangan unggah ke Git. Kehilangan kunci memerlukan pengisian ulang kredensial broker.
+Cadangkan dari direktori checkout dengan `sudo bash deploy/backup.sh`. Skrip menggunakan SQLite backup API, menghapus sesi dari salinan, memeriksa integritas lalu menyalin kunci ke direktori privat baru di `/var/backups/ayukost`. Salinan lokal memuat data penghuni serta kunci yang dapat membuka kredensial broker. Simpan cadangan terpisah secara terenkripsi dan jangan unggah ke Git. Tanpa kunci yang cocok, foto KTP dan kredensial terenkripsi tidak dapat dipulihkan.
 
 **Hentikan uji dan nonaktifkan autostart** tanpa menghapus data atau mengubah layanan lain.
 
@@ -105,7 +110,7 @@ Cadangkan dari direktori checkout dengan `sudo bash deploy/backup.sh`. Skrip men
 sudo systemctl disable --now ayukost.service
 ```
 
-Untuk mengaktifkan kembali, jalankan `sudo systemctl enable --now ayukost.service`. Jika perlu memulihkan snapshot, hentikan layanan, pindahkan direktori data lama ke nama cadangan yang belum dipakai, buat ulang direktori dengan pemilik `ayukost:ayukost` dan mode 0700, lalu pulihkan pasangan database serta kunci dari snapshot yang sama dengan pemilik tersebut dan mode 0600. Jangan campurkan file WAL lama dengan database hasil pemulihan. Jalankan layanan lalu periksa kesehatan dan login.
+Untuk mengaktifkan kembali, jalankan `sudo systemctl enable --now ayukost.service`. Untuk memulihkan snapshot V1.2, ikuti [prosedur verifikasi dan pemulihan offline](docs/VPS-PRODUKSI.md).
 
 ## Pengembangan dan QA
 

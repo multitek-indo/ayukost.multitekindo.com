@@ -46,7 +46,7 @@ class Calendar(unittest.TestCase):
         self.assertEqual(sample(day="2027-03-08", paid=1)["state"], "off")
 
 
-class API(unittest.TestCase):
+class APIBase(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -83,6 +83,8 @@ class API(unittest.TestCase):
     def add(self, room=1, **changes):
         return self.http.put(f"/api/rooms/{room}", json={**self.lease, **changes})
 
+
+class API(APIBase):
     def test_initial_state_and_login_required(self):
         rooms = self.state()["rooms"]
         self.assertEqual(len(rooms), 60)

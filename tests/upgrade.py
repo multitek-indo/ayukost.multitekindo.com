@@ -62,7 +62,7 @@ with tempfile.TemporaryDirectory() as folder:
                    input=b"[Service]\nEnvironment=AYUKOST_HOSTS=127.0.0.1,ayukost.example\nEnvironment=AYUKOST_HTTPS=1\n",
                    stdout=subprocess.DEVNULL,check=True)
     perform("deploy/upgrade.sh")
-    assert "mqtt-1" in health()
+    assert "mqtt-1" in health() and '"version":"1.2.1"' in health()
     assert "simulation" in health()
     assert key == run("sudo","sha256sum","/var/lib/ayukost/broker.key")
     assert sql("SELECT count(*) FROM devices") == "[(60,)]"
@@ -70,6 +70,18 @@ with tempfile.TemporaryDirectory() as folder:
     assert sql("SELECT host,active FROM broker") == "[('broker.example', 0)]"
     assert sql("SELECT tenant,paid,grace FROM rooms WHERE id=41") == "[('QA', 4, 3)]"
     print("PASS legacy upgrade, lease, users, broker key, inactive profile and public Host")
+    # Prepare a real backup with the installed interpreter and check that
+    # the staged copy preserves account/room data without touching runtime.
+    backup = run("sudo", "bash", "deploy/backup.sh").split()[-1]
+    dest = str(Path(folder)/"verified")
+    run("sudo", "/opt/ayukost/.venv/bin/python", "-I", "deploy/prepare_restore.py", backup, dest)
+    run("sudo", "chown", "-R", str(os.getuid()), dest)  # disposable runner fixture
+    check = run("sudo", "python3", "-c",
+                "import sqlite3,sys; db=sqlite3.connect(sys.argv[1]); "
+                "print(db.execute('SELECT tenant,paid FROM rooms WHERE id=41').fetchone())",
+                dest+"/ayukost.sqlite3")
+    assert check == "('QA', 4)"
+    print("PASS offline preparation of real backup from upgraded service")
     run("sudo","bash","deploy/upgrade.sh","--rollback")
     assert "mqtt-1" not in health() and "simulation" in health()
     assert sql("SELECT count(*) FROM users") == "[(2,)]"

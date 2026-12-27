@@ -10,6 +10,7 @@ import secrets
 import sqlite3
 import threading
 import time
+from io import BytesIO
 from collections import deque
 from contextlib import asynccontextmanager, contextmanager, suppress
 from datetime import date
@@ -31,7 +32,8 @@ from storage import cipher, db, digest, log, matches, password_hash, sync
 COOKIE = "ayukost_session"
 LIFETIME = 8 * 3600
 SECURE = os.getenv("AYUKOST_HTTPS") == "1"
-HOSTS = os.getenv("AYUKOST_HOSTS", "127.0.0.1,localhost").split(",")
+HOSTS = {h.strip().lower() for h in os.getenv("AYUKOST_HOSTS", "127.0.0.1,localhost").split(",") if h.strip()}
+VERSION = "1.2.1"
 WEB = Path(__file__).parent / "web"
 logger = logging.getLogger("uvicorn.error")
 
@@ -80,6 +82,7 @@ async def lifespan(app):
     cipher()
     migrate()
     reconcile()
+    app.state.large_request = asyncio.Lock()
     app.state.bridge = Bridge()
     mqtt = asyncio.create_task(app.state.bridge.run())
     task = asyncio.create_task(tick())
@@ -117,7 +120,16 @@ async def security(req: Request, call_next):
             return error(413, "Permintaan terlalu besar.")
         if req.headers.get("content-type", "").split(";")[0] != "application/json":
             return error(415, "Format permintaan tidak sesuai.")
-    response = await call_next(req)
+    # The service is limited to 256 MiB. Admit just one large decode/export
+    # before parsing the request body, without blocking billing or device polls.
+    if (re.fullmatch(r"/api/management/occupants/[0-9]+/ktp/?", req.url.path)
+            or req.url.path.startswith("/api/management/cashflow/export.")):
+        if req.app.state.large_request.locked():
+            return error(503, "Foto atau laporan sedang diproses. Coba lagi sebentar.")
+        async with req.app.state.large_request:
+            response = await call_next(req)
+    else:
+        response = await call_next(req)
     response.headers.update({
         "Cache-Control": "no-store" if req.url.path.startswith("/api/") else "no-cache",
         "Content-Security-Policy": "default-src 'self'; object-src 'none'; frame-ancestors 'none'; "
@@ -232,7 +244,7 @@ def health():
         if con.execute("SELECT count(*) FROM rooms").fetchone()[0] != 60:
             raise HTTPException(503, "Periksa database.")
         mode = service_mode(con)
-    return {"service": "ayukost", "mode": mode, "release": "mqtt-1"}
+    return {"service": "ayukost", "mode": mode, "release": "mqtt-1", "version": VERSION}
 
 
 def service_mode(con):
@@ -673,6 +685,7 @@ def occupant_profile(number: int, req: Request):
             WHERE room=? AND tenant=? AND start=?""",
             (number, room["tenant"], room["start"])).fetchone()
         return {"version": room["version"], "tenant": room["tenant"], "start": room["start"],
+                "paid": room["paid"], "grace": room["grace"], "sample": bool(room["sample"]),
                 "profile": dict(row) if row else None}
 
 
@@ -699,6 +712,25 @@ def register_occupant(number: int, data: OccupantRegistration, req: Request):
     return {}
 
 
+def identity_mime(raw):
+    from PIL import Image
+    try:
+        with Image.open(BytesIO(raw), formats=("JPEG", "PNG")) as image:
+            if image.width * image.height > 16_000_000:
+                raise HTTPException(413, "Resolusi foto maksimum 16 megapiksel.")
+            if getattr(image, "is_animated", False):
+                raise HTTPException(400, "Gunakan foto tanpa animasi.")
+            mime = Image.MIME[image.format]
+            image.verify()
+        # verify() checks PNG chunks but does not decode the actual pixels.
+        with Image.open(BytesIO(raw), formats=("JPEG", "PNG")) as image:
+            image.draft("RGB", (1024, 1024))
+            image.load()
+        return mime
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        raise HTTPException(400, "Gunakan foto JPEG atau PNG yang valid.") from None
+
+
 @app.put("/api/management/occupants/{number}/ktp")
 def upload_ktp(number: int, data: KtpUpload, req: Request):
     with authorized(req) as (con, _):
@@ -709,12 +741,7 @@ def upload_ktp(number: int, data: KtpUpload, req: Request):
         raise HTTPException(400, "Encoding foto tidak valid.")
     if len(raw) > 2097152:
         raise HTTPException(413, "Maksimum foto 2 MiB.")
-    if raw.startswith(b"\xff\xd8\xff") and raw.endswith(b"\xff\xd9"):
-        mime = "image/jpeg"
-    elif raw.startswith(b"\x89PNG\r\n\x1a\n") and raw.endswith(b"IEND\xaeB`\x82"):
-        mime = "image/png"
-    else:
-        raise HTTPException(400, "Gunakan foto JPEG atau PNG.")
+    mime = identity_mime(raw)
     encrypted = cipher().encrypt(raw)
     with changing(req, number, data) as (con, old, day, actor):
         if not con.execute("""UPDATE occupant_profiles SET ktp_encrypted=?,ktp_type=?
@@ -727,9 +754,11 @@ def upload_ktp(number: int, data: KtpUpload, req: Request):
 
 
 @app.get("/api/management/occupants/{number}/ktp")
-def read_ktp(number: int, req: Request):
+def read_ktp(number: int, req: Request, version: int | None = None):
     with authorized(req) as (con, _):
         room = occupant_room(con, number)
+        if version is not None and version != room["version"]:
+            raise HTTPException(409, "Data kamar telah berubah. Buka kembali detailnya.")
         row = con.execute("""SELECT ktp_encrypted,ktp_type FROM occupant_profiles
             WHERE room=? AND tenant=? AND start=?""",
             (number,room["tenant"],room["start"])).fetchone()
@@ -740,6 +769,7 @@ def read_ktp(number: int, req: Request):
 
 
 class CashflowEntry(Payload):
+    request_id: str | None = Field(default=None, pattern=r"^[0-9a-f-]{36}$")
     day: date
     direction: Literal["income", "expense"]
     amount: int = Field(ge=1, le=1000000000000, strict=True)
@@ -766,7 +796,7 @@ def list_cashflow(req: Request, start: date | None = None, end: date | None = No
             COALESCE(SUM(CASE WHEN direction='income' THEN amount ELSE 0 END),0) AS income,
             COALESCE(SUM(CASE WHEN direction='expense' THEN amount ELSE 0 END),0) AS expense
             FROM cashflow WHERE day BETWEEN ? AND ?""", (start,end)).fetchone())
-        rows = [dict(row) for row in con.execute("""SELECT * FROM cashflow
+        rows = [dict(row) for row in con.execute("""SELECT id,day,direction,amount,category,description,actor,created_at FROM cashflow
             WHERE day BETWEEN ? AND ? AND (?=0 OR id<?)
             ORDER BY id DESC LIMIT 101""", (start,end,before,before))]
         return {"start":start,"end":end,**totals,"net":totals["income"]-totals["expense"],
@@ -780,9 +810,16 @@ def add_cashflow(data: CashflowEntry, req: Request):
     if not category or not date(2000,1,1) <= data.day <= date(2100,12,31):
         raise HTTPException(400, "Periksa kategori dan tanggal transaksi.")
     with authorized(req, write=True) as (con, user):
-        entry = con.execute("""INSERT INTO cashflow(day,direction,amount,category,description,actor,created_at)
-            VALUES(?,?,?,?,?,?,?)""", (data.day.isoformat(),data.direction,data.amount,
-            category,description,user["name"],int(time.time())))
+        values = (data.day.isoformat(), data.direction, data.amount, category, description)
+        if data.request_id:
+            previous = con.execute("""SELECT id,day,direction,amount,category,description FROM cashflow
+                WHERE actor=? AND request_id=?""", (user["name"], data.request_id)).fetchone()
+            if previous:
+                if tuple(previous)[1:] != values:
+                    raise HTTPException(409, "Transaksi sebelumnya tersimpan. Periksa daftar sebelum menambah transaksi.")
+                return {"id": previous["id"]}
+        entry = con.execute("""INSERT INTO cashflow(day,direction,amount,category,description,actor,created_at,request_id)
+            VALUES(?,?,?,?,?,?,?,?)""", (*values, user["name"], int(time.time()), data.request_id))
         log(con,user["name"],f"Mencatat transaksi kas #{entry.lastrowid}")
         return {"id":entry.lastrowid}
 
@@ -803,36 +840,37 @@ def export_cashflow_data(req, start, end):
 
 @app.get("/api/management/cashflow/export.xlsx")
 def cashflow_excel(req: Request, start: date | None = None, end: date | None = None):
-    from io import BytesIO
     from openpyxl import Workbook
+    from openpyxl.cell import WriteOnlyCell
     from openpyxl.styles import Font
     name,start,end,rows,income,expense = export_cashflow_data(req,start,end)
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "Cashflow"
-    def append(values):
-        ws.append(values)
-        # Force all user-controlled strings to literal text, never spreadsheet formulas.
-        for cell in ws[ws.max_row]:
-            if isinstance(cell.value,str):
-                cell.data_type = "s"
+    wb = Workbook(write_only=True)
+    ws = wb.create_sheet("Cashflow")
+    ws.freeze_panes = "A7"
+    for key, width in zip("ABCDEF", (16,18,28,55,22,22)):
+        ws.column_dimensions[key].width = width
+    def append(values, heading=False):
+        cells = []
+        for value in values:
+            cell = WriteOnlyCell(ws, value=value)
+            if isinstance(value, str):
+                cell.data_type = "s"  # Never evaluate user text as a formula.
+            if isinstance(value, int):
+                cell.number_format = "#,##0"
+            if heading:
+                cell.font = Font(bold=True)
+            cells.append(cell)
+        ws.append(cells)
     append([name])
     append(["Periode",start,end])
     append(["Pemasukan",income])
     append(["Pengeluaran",expense])
     append(["Arus kas bersih",income-expense])
-    append(["Tanggal","Jenis","Kategori","Deskripsi","Nominal (Rp)","Pengguna"])
+    append(["Tanggal","Jenis","Kategori","Deskripsi","Nominal (Rp)","Pengguna"], heading=True)
     for r in rows:
         append([r["day"],"Pemasukan" if r["direction"]=="income" else "Pengeluaran",
                 r["category"],r["description"],r["amount"],r["actor"]])
-    for cell in ws[6]:
-        cell.font = Font(bold=True)
-    for key,width in zip("ABCDEF",(16,18,28,55,22,22)):
-        ws.column_dimensions[key].width = width
-    for row in ws.iter_rows(min_row=7,min_col=5,max_col=5):
-        row[0].number_format = "#,##0"
-    ws.freeze_panes = "A7"
-    ws.auto_filter.ref = f"A6:F{ws.max_row}"
+    ws.auto_filter.ref = f"A6:F{len(rows)+6}"
     out = BytesIO()
     wb.save(out)
     return Response(out.getvalue(),media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -841,12 +879,12 @@ def cashflow_excel(req: Request, start: date | None = None, end: date | None = N
 
 @app.get("/api/management/cashflow/export.pdf")
 def cashflow_pdf(req: Request, start: date | None = None, end: date | None = None):
-    from io import BytesIO
     from xml.sax.saxutils import escape
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4, landscape
     from reportlab.lib.styles import getSampleStyleSheet
-    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, LongTable, TableStyle
+    from reportlab.pdfgen.canvas import Canvas
+    from reportlab.platypus import Paragraph
     name,start,end,rows,income,expense = export_cashflow_data(req,start,end)
     out = BytesIO()
     styles = getSampleStyleSheet()
@@ -857,26 +895,53 @@ def cashflow_pdf(req: Request, start: date | None = None, end: date | None = Non
         return Paragraph(escape(str(value)),normal)
     def rp(value):
         return "Rp " + format(value,",").replace(",",".")
-    story = [Paragraph(escape(name),styles["Title"]),
-             Paragraph("Laporan arus kas",styles["Heading2"]),
-             p(f"Periode: {start} sampai {end}"),
-             p(f"Pemasukan: {rp(income)} | Pengeluaran: {rp(expense)} | Arus kas bersih: {rp(income-expense)}"),
-             Spacer(1,12)]
-    data = [[p(x) for x in ("Tanggal","Jenis","Kategori","Deskripsi","Nominal","Pengguna")]]
-    for r in rows:
-        data.append([p(x) for x in (r["day"],"Pemasukan" if r["direction"]=="income" else "Pengeluaran",
-                    r["category"],r["description"],rp(r["amount"]),r["actor"])])
-    table = LongTable(data,colWidths=[75,75,125,245,115,105],repeatRows=1)
-    table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#dce5e8")),
-                               ("VALIGN",(0,0),(-1,-1),"TOP"),
-                               ("LINEBELOW",(0,0),(-1,0),0.5,colors.grey),
-                               ("ROWBACKGROUNDS",(0,1),(-1,-1),[colors.white,colors.HexColor("#f3f5f6")])]))
-    story.append(table)
-    def footer(canvas,doc):
-        canvas.setFont("Helvetica",8)
-        canvas.drawRightString(800,20,f"Halaman {doc.page}")
-    SimpleDocTemplate(out,pagesize=landscape(A4),leftMargin=36,rightMargin=36,
-                      topMargin=36,bottomMargin=36).build(story,onFirstPage=footer,onLaterPages=footer)
+    # Render one row at a time. Keeping 30,000 Paragraph objects and a
+    # LongTable in memory competes with the MQTT bridge on small VPS hosts.
+    width, height = landscape(A4)
+    canvas = Canvas(out, pagesize=(width, height))
+    canvas.setTitle("Laporan arus kas")
+    widths = (75, 75, 125, 245, 115, 105)
+    left = (width - sum(widths)) / 2
+    def page_header():
+        canvas.setFont("Helvetica", 8)
+        canvas.drawRightString(width-left, 20, f"Halaman {canvas.getPageNumber()}")
+        y = height - 32
+        for block in (Paragraph(escape(name), styles["Title"]),
+                      Paragraph("Laporan arus kas", styles["Heading2"]),
+                      p(f"Periode: {start} sampai {end}"),
+                      p(f"Pemasukan: {rp(income)} | Pengeluaran: {rp(expense)} | Arus kas bersih: {rp(income-expense)}")):
+            y -= block.wrap(sum(widths), y)[1]
+            block.drawOn(canvas, left, y)
+            y -= 5
+        y -= 26
+        canvas.setFillColor(colors.HexColor("#dce5e8"))
+        canvas.rect(left, y, sum(widths), 22, fill=1, stroke=0)
+        canvas.setFillColor(colors.black)
+        canvas.setFont("Helvetica-Bold", 8)
+        x = left
+        for label, w in zip(("Tanggal","Jenis","Kategori","Deskripsi","Nominal","Pengguna"), widths):
+            canvas.drawString(x+6, y+8, label)
+            x += w
+        return y
+
+    y = page_header()
+    for i, r in enumerate(rows):
+        cells = [p(value) for value in (r["day"], "Pemasukan" if r["direction"]=="income" else "Pengeluaran",
+                                        r["category"], r["description"], rp(r["amount"]), r["actor"])]
+        heights = [cell.wrap(w-12, height)[1] for cell, w in zip(cells, widths)]
+        row_height = max(heights) + 8
+        if y - row_height < 36:
+            canvas.showPage()
+            y = page_header()
+        if i % 2:
+            canvas.setFillColor(colors.HexColor("#f3f5f6"))
+            canvas.rect(left, y-row_height, sum(widths), row_height, fill=1, stroke=0)
+        x = left
+        for cell, w, h in zip(cells, widths, heights):
+            cell.drawOn(canvas, x+6, y-4-h)
+            x += w
+        y -= row_height
+    canvas.save()
     return Response(out.getvalue(),media_type="application/pdf",
                     headers={"Content-Disposition":f'attachment; filename="cashflow-{start}-{end}.pdf"'})
 

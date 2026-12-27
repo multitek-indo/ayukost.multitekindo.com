@@ -1,35 +1,23 @@
-# AyuKost V1.2 — Management release checklist
+# AyuKost 1.2.1
 
-Status: draft, not approved for production. Base: fix/ayukost-backend-v1.1.
-PR #3. Dashboard QA is the current priority; MQTT and firmware regression are deferred, not passed.
+Rilis aplikasi untuk satu lokasi berisi 60 kamar. Lihat [panduan VPS](VPS-PRODUKSI.md) untuk pemasangan, pemindahan data, verifikasi dan rollback. Hasil CI per commit tersedia pada [PR #2](https://github.com/multitek-indo/ayukost.multitekindo.com/pull/2/checks).
 
-## Scope
-- Single-property name per installation; not a multi-tenant SaaS.
-- Admin-only property and room-location configuration.
-- Authenticated occupant registration and cashflow, including XLSX/PDF.
-- Preserve existing room numbers, state icons, billing, quick lease workflow and MQTT configuration.
-- Cashflow is a manual ledger, not automatically synchronized with rent payments.
-- Export limit: 5000 entries per request. Identity upload limit: 2 MiB.
+## Perubahan dari V1.2 LAB
 
-## Release gates
-- Latest commit dashboard job green, including new management API and browser tests.
-- Inspect desktop/mobile previews with labels, existing state icons and cashflow.
-- Verify valid identity upload, encryption, authorization and cleanup.
-- Verify upgrade on disposable environment with existing data and export dependencies.
-- Record deferred MQTT/firmware findings separately; do not claim full system certification.
+- Registrasi lengkap mengikuti kamar yang dipilih. Form menolak data usang ketika pengelola lain mengubah sewa. Jumlah bulan dibayar, kompensasi dan versi berasal dari satu pembacaan.
+- Mengganti nama atau tanggal masuk menghapus kaitan identitas lama dan foto. Dasbor meminta konfirmasi. Akhiri sewa sebelum mendaftarkan orang berbeda. Setelah registrasi, unggah foto merupakan langkah terpisah. Bila gagal, periksa profil sebelum mengulang.
+- Foto JPEG/PNG diperiksa sampai tahap dekode. Batas 2 MiB dan 16 megapiksel per foto. Unduhan dari dasbor memeriksa versi kamar. Sistem memproses satu permintaan besar sekaligus. Ulangi beberapa saat kemudian bila layanan sedang sibuk.
+- Kas tetap dicatat manual. Konfirmasi pembayaran sewa hanya memperpanjang periode. Pengiriman ulang dari form yang sama memakai ID transaksi yang sama. Membuka form baru membuat ID baru. Periksa riwayat bila koneksi terputus.
+- Laporan Excel dan PDF dibatasi 5.000 transaksi per periode. Ekspor menulis baris bertahap. Bila periode terlalu besar, pilih rentang yang lebih pendek.
+- Pembaruan menambah kolom opsional dan indeks unik untuk ID permintaan kas. Baris lama tetap dapat dibaca. Kode reset aktif dipertahankan saat upgrade. Snapshot untuk migrasi dilengkapi checksum.
+- Topik, interlock dan jadwal MQTT tetap mengikuti [kontrak perangkat](MQTT.md). Dashboard menonaktifkan tombol aktivasi untuk simulator dan bench. Build PlatformIO standar hanya untuk bench.
 
-## Deployment and rollback (operator approval required)
-Do not deploy from this draft PR. Before any approved release, record the exact production commit,
-service configuration and runtime paths. Use the existing backup procedure and verify a restorable
-database snapshot and its matching encryption key. Preserve file permissions and restrict backup access.
-Test restore on an isolated instance before changing production. Use the existing upgrade procedure
-only after confirming it supports the selected release and dependencies.
-If validation fails, stop the service, restore the previous runtime and compatible database/key snapshot
-using the verified backup procedure, then restart and check health and dashboard. Do not restore an
-old database over new transactions without explicit reconciliation and approval. Do not change MQTT
-credentials, topics, firmware or device configuration as part of this dashboard release.
+## Ruang lingkup pengujian
 
-## Privacy
-Identity images contain personal data. Restrict access to authorized operators, protect backups and
-encryption keys, and define retention and deletion policies before collecting real KTP images.
-Deleting a live profile does not erase historical backups. Use synthetic images in QA only.
+Periksa job dashboard, MQTT, installer, upgrade dan ESP32 bench untuk SHA yang dipasang. Job dashboard menjalankan tes API dan Chromium. Uji MQTT memakai broker TLS sementara dengan 60 klien simulasi dan emulasi identitas perangkat di satu kamar. Uji upgrade mencakup pemulihan runtime lama dan persiapan snapshot terpisah.
+
+CI tidak menguji akun EMQX milik operator, rute WSS publik, ESP32 lapangan, kontaktor atau tegangan kamar. Sebelum kontrol fisik, uji terpisah dengan teknisi yang bertanggung jawab. Jangan mengaktifkan otomatisasi selama migrasi.
+
+## Data pribadi
+
+Admin dan pengelola aktif dapat membuka profil, mengunduh foto, dan mengakses kas. Batasi akun kepada petugas berwenang. Foto dan kredensial broker memakai Fernet, sedangkan data kontak dan kas ada di SQLite tanpa enkripsi aplikasi. Lindungi volume, kunci, salinan dan hasil ekspor. Tentukan masa retensi dan pemusnahan cadangan. Penghapusan profil aktif tidak menghapus salinan lama.
