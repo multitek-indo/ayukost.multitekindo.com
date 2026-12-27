@@ -787,4 +787,98 @@ def add_cashflow(data: CashflowEntry, req: Request):
         return {"id":entry.lastrowid}
 
 
+def export_cashflow_data(req, start, end):
+    start, end = cashflow_period(start, end)
+    with authorized(req) as (con, _):
+        name = con.execute("SELECT name FROM property_settings WHERE id=1").fetchone()[0]
+        rows = [dict(row) for row in con.execute(
+            "SELECT * FROM cashflow WHERE day BETWEEN ? AND ? ORDER BY day,id LIMIT 5001",
+            (start,end))]
+    if len(rows)>5000:
+        raise HTTPException(413, "Pilih periode lebih pendek (maksimum 5000 transaksi).")
+    income = sum(r["amount"] for r in rows if r["direction"]=="income")
+    expense = sum(r["amount"] for r in rows if r["direction"]=="expense")
+    return name,start,end,rows,income,expense
+
+
+@app.get("/api/management/cashflow/export.xlsx")
+def cashflow_excel(req: Request, start: date | None = None, end: date | None = None):
+    from io import BytesIO
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+    name,start,end,rows,income,expense = export_cashflow_data(req,start,end)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Cashflow"
+    def append(values):
+        ws.append(values)
+        # Force all user-controlled strings to literal text, never spreadsheet formulas.
+        for cell in ws[ws.max_row]:
+            if isinstance(cell.value,str):
+                cell.data_type = "s"
+    append([name])
+    append(["Periode",start,end])
+    append(["Pemasukan",income])
+    append(["Pengeluaran",expense])
+    append(["Arus kas bersih",income-expense])
+    append(["Tanggal","Jenis","Kategori","Deskripsi","Nominal (Rp)","Pengguna"])
+    for r in rows:
+        append([r["day"],"Pemasukan" if r["direction"]=="income" else "Pengeluaran",
+                r["category"],r["description"],r["amount"],r["actor"]])
+    for cell in ws[6]:
+        cell.font = Font(bold=True)
+    for key,width in zip("ABCDEF",(16,18,28,55,22,22)):
+        ws.column_dimensions[key].width = width
+    for row in ws.iter_rows(min_row=7,min_col=5,max_col=5):
+        row[0].number_format = "#,##0"
+    ws.freeze_panes = "A7"
+    ws.auto_filter.ref = f"A6:F{ws.max_row}"
+    out = BytesIO()
+    wb.save(out)
+    return Response(out.getvalue(),media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition":f'attachment; filename="cashflow-{start}-{end}.xlsx"'})
+
+
+@app.get("/api/management/cashflow/export.pdf")
+def cashflow_pdf(req: Request, start: date | None = None, end: date | None = None):
+    from io import BytesIO
+    from xml.sax.saxutils import escape
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.styles import getSampleStyleSheet
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, LongTable, TableStyle
+    name,start,end,rows,income,expense = export_cashflow_data(req,start,end)
+    out = BytesIO()
+    styles = getSampleStyleSheet()
+    normal = styles["BodyText"]
+    normal.fontSize = 8
+    normal.leading = 11
+    def p(value):
+        return Paragraph(escape(str(value)),normal)
+    def rp(value):
+        return "Rp " + format(value,",").replace(",",".")
+    story = [Paragraph(escape(name),styles["Title"]),
+             Paragraph("Laporan arus kas",styles["Heading2"]),
+             p(f"Periode: {start} sampai {end}"),
+             p(f"Pemasukan: {rp(income)} | Pengeluaran: {rp(expense)} | Arus kas bersih: {rp(income-expense)}"),
+             Spacer(1,12)]
+    data = [[p(x) for x in ("Tanggal","Jenis","Kategori","Deskripsi","Nominal","Pengguna")]]
+    for r in rows:
+        data.append([p(x) for x in (r["day"],"Pemasukan" if r["direction"]=="income" else "Pengeluaran",
+                    r["category"],r["description"],rp(r["amount"]),r["actor"])])
+    table = LongTable(data,colWidths=[75,75,125,245,115,105],repeatRows=1)
+    table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#dce5e8")),
+                               ("VALIGN",(0,0),(-1,-1),"TOP"),
+                               ("LINEBELOW",(0,0),(-1,0),0.5,colors.grey),
+                               ("ROWBACKGROUNDS",(0,1),(-1,-1),[colors.white,colors.HexColor("#f3f5f6")])]))
+    story.append(table)
+    def footer(canvas,doc):
+        canvas.setFont("Helvetica",8)
+        canvas.drawRightString(800,20,f"Halaman {doc.page}")
+    SimpleDocTemplate(out,pagesize=landscape(A4),leftMargin=36,rightMargin=36,
+                      topMargin=36,bottomMargin=36).build(story,onFirstPage=footer,onLaterPages=footer)
+    return Response(out.getvalue(),media_type="application/pdf",
+                    headers={"Content-Disposition":f'attachment; filename="cashflow-{start}-{end}.pdf"'})
+
+
 app.mount("/", StaticFiles(directory=WEB, html=True))
