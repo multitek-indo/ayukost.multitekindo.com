@@ -283,6 +283,8 @@ async function render() {
   $('#content').innerHTML = notice+html;
 }
 async function refresh(quiet=false) {
+  // Background polling must not invalidate a foreground save or navigation.
+  if (quiet && (dialog.open || busy)) return;
   const request = ++ticket;
   const result = await api('dashboard');
   if (request !== ticket || (quiet && (dialog.open || busy))) return;
