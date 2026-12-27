@@ -458,7 +458,7 @@ async function click(button) {
     case 'layout': layout=id; return render();
     case 'room': return roomDetail(r);
     case 'roomLog': eventRoom=r.id; return go('logs');
-    case 'add': return occupantForm(data.rooms.find(x=>!x.start));
+    case 'add': return modal('Pilih kamar kosong', `<form id="chooseOccupant"><label>Kamar<select name="room">${data.rooms.filter(x=>!x.start).map(x=>`<option value="${x.id}">Kamar ${num(x.id)} · ${esc(x.location||'')}</option>`).join('')}</select></label><button class="primary wide">Lanjutkan</button></form>`);
     case 'occupant': return occupantForm(r);
     case 'cashAdd': return cashForm();
     case 'cashMore': { const result=await api('management/cashflow'+cashQuery(id)); $('#cashRows').insertAdjacentHTML('beforeend',cashRows(result.entries)); button.hidden=!result.next_before; button.dataset.id=result.next_before||''; return; }
@@ -533,6 +533,7 @@ async function submit(form) {
     case 'locationForm': await api('management/locations','PUT',{first:+inputs.first,last:+inputs.last,label:inputs.label}); return changed('Lokasi kamar disimpan.');
     case 'cashFilter': cashStart=inputs.start; cashEnd=inputs.end; return render();
     case 'cashForm': await api('management/cashflow','POST',{...inputs,amount:+inputs.amount}); return changed('Transaksi dicatat.');
+    case 'chooseOccupant': return occupantForm(roomById(inputs.room));
     case 'occupantForm': {
       const number=+form.elements.room.value;
       const version=+form.dataset.version;
@@ -546,7 +547,7 @@ async function submit(form) {
       await api('management/occupants/'+number,'PUT',{...payload,grace:+inputs.grace,paid:+inputs.paid,version});
       if(image){
         try {await api('management/occupants/'+number+'/ktp','PUT',{image,version:version+1});}
-        catch(err){await refresh();throw Error('Registrasi tersimpan, foto belum tersimpan: '+err.message);}
+        catch(err){await refresh();await occupantForm(roomById(number));throw Error('Registrasi tersimpan, foto belum tersimpan: '+err.message);}
       }
       return changed('Registrasi penghuni disimpan.');
     }
