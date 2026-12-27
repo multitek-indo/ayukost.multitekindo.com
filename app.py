@@ -1,4 +1,7 @@
 import asyncio
+import base64
+import binascii
+import re
 import logging
 import hmac
 from ipaddress import ip_address
@@ -108,7 +111,9 @@ async def security(req: Request, call_next):
                 (origin and origin != ("https://" if SECURE else "http://") + host)):
             return error(403, "Permintaan tidak diizinkan.")
         size = req.headers.get("content-length", "")
-        if not size.isdecimal() or len(size) > 5 or int(size) > 8192:
+        ktp_upload = req.method == "PUT" and re.fullmatch(r"/api/management/occupants/[0-9]+/ktp", req.url.path)
+        limit = 2800000 if ktp_upload else 8192
+        if not size.isdecimal() or len(size) > len(str(limit)) or int(size) > limit:
             return error(413, "Permintaan terlalu besar.")
         if req.headers.get("content-type", "").split(";")[0] != "application/json":
             return error(415, "Format permintaan tidak sesuai.")
@@ -399,6 +404,8 @@ def save_room(number: int, data: Lease, req: Request):
     with changing(req, number, data) as (con, old, day, actor):
         con.execute("UPDATE rooms SET tenant=?,start=?,grace=?,paid=? WHERE id=?",
                     (name, data.start.isoformat(), data.grace, data.paid, number))
+        con.execute("DELETE FROM occupant_profiles WHERE room=? AND (tenant!=? OR start!=?)",
+                    (number, name, data.start.isoformat()))
         new = details(dict(start=str(data.start), paid=data.paid, grace=data.grace), day)
         label = "Mengubah sewa" if old["start"] else "Menambah penghuni"
         if old["sample"]:
@@ -423,6 +430,7 @@ def end(number: int, data: Version, req: Request):
         if not old["start"]:
             raise HTTPException(400, "Kamar sudah kosong.")
         con.execute("UPDATE rooms SET tenant='',start=NULL,grace=0,paid=0,sample=0 WHERE id=?", (number,))
+        con.execute("DELETE FROM occupant_profiles WHERE room=?", (number,))
         log(con, actor, "Mengakhiri sewa dan mengosongkan kamar", number)
     return {}
 
@@ -636,6 +644,99 @@ def save_locations(data: RoomLocation, req: Request):
             ((number, label) for number in range(data.first, data.last+1)))
         log(con, user["name"], f"Mengatur lokasi kamar {data.first}–{data.last}")
     return {"updated": data.last-data.first+1}
+
+
+class OccupantRegistration(Lease):
+    phone: str = Field(min_length=1, max_length=40)
+    address: str = Field(min_length=1, max_length=500)
+    family_name: str = Field(min_length=1, max_length=100)
+    family_phone: str = Field(min_length=1, max_length=40)
+
+
+class KtpUpload(Version):
+    image: str = Field(min_length=1, max_length=2796204)
+
+
+def occupant_room(con, number):
+    row = con.execute("SELECT * FROM rooms WHERE id=?", (number,)).fetchone()
+    if not row:
+        raise HTTPException(404, "Kamar tidak ditemukan.")
+    return row
+
+
+@app.get("/api/management/occupants/{number}")
+def occupant_profile(number: int, req: Request):
+    with authorized(req) as (con, _):
+        room = occupant_room(con, number)
+        row = con.execute("""SELECT phone,address,family_name,family_phone,
+            ktp_encrypted IS NOT NULL AS has_ktp FROM occupant_profiles
+            WHERE room=? AND tenant=? AND start=?""",
+            (number, room["tenant"], room["start"])).fetchone()
+        return {"version": room["version"], "tenant": room["tenant"], "start": room["start"],
+                "profile": dict(row) if row else None}
+
+
+@app.put("/api/management/occupants/{number}")
+def register_occupant(number: int, data: OccupantRegistration, req: Request):
+    name = management_text(data.tenant)
+    fields = [management_text(getattr(data, key)) for key in
+              ("phone", "address", "family_name", "family_phone")]
+    if not name or not all(fields) or not date(2000,1,1) <= data.start <= date(2100,12,31):
+        raise HTTPException(400, "Periksa data penghuni.")
+    with changing(req, number, data) as (con, old, day, actor):
+        if old["sample"]:
+            raise HTTPException(409, "Bersihkan data contoh terlebih dahulu.")
+        start = data.start.isoformat()
+        con.execute("DELETE FROM occupant_profiles WHERE room=? AND (tenant!=? OR start!=?)",
+                    (number, name, start))
+        con.execute("UPDATE rooms SET tenant=?,start=?,grace=?,paid=? WHERE id=?",
+                    (name, start, data.grace, data.paid, number))
+        con.execute("""INSERT INTO occupant_profiles(room,tenant,start,phone,address,family_name,family_phone)
+            VALUES(?,?,?,?,?,?,?) ON CONFLICT(room) DO UPDATE SET
+            phone=excluded.phone,address=excluded.address,family_name=excluded.family_name,
+            family_phone=excluded.family_phone""", (number,name,start,*fields))
+        log(con, actor, "Memperbarui registrasi penghuni", number)
+    return {}
+
+
+@app.put("/api/management/occupants/{number}/ktp")
+def upload_ktp(number: int, data: KtpUpload, req: Request):
+    with authorized(req) as (con, _):
+        occupant_room(con, number)
+    try:
+        raw = base64.b64decode(data.image, validate=True)
+    except (ValueError, binascii.Error):
+        raise HTTPException(400, "Encoding foto tidak valid.")
+    if len(raw) > 2097152:
+        raise HTTPException(413, "Maksimum foto 2 MiB.")
+    if raw.startswith(b"\\xff\\xd8\\xff") and raw.endswith(b"\\xff\\xd9"):
+        mime = "image/jpeg"
+    elif raw.startswith(b"\\x89PNG\\r\\n\\x1a\\n") and raw.endswith(b"IEND\\xaeB`\\x82"):
+        mime = "image/png"
+    else:
+        raise HTTPException(400, "Gunakan foto JPEG atau PNG.")
+    encrypted = cipher().encrypt(raw)
+    with changing(req, number, data) as (con, old, day, actor):
+        if not con.execute("""UPDATE occupant_profiles SET ktp_encrypted=?,ktp_type=?
+            WHERE room=? AND tenant=(SELECT tenant FROM rooms WHERE id=?)
+            AND start=(SELECT start FROM rooms WHERE id=?)""",
+            (encrypted,mime,number,number,number)).rowcount:
+            raise HTTPException(409, "Registrasi penghuni terlebih dahulu.")
+        log(con, actor, "Memperbarui foto identitas penghuni", number)
+    return {}
+
+
+@app.get("/api/management/occupants/{number}/ktp")
+def read_ktp(number: int, req: Request):
+    with authorized(req) as (con, _):
+        room = occupant_room(con, number)
+        row = con.execute("""SELECT ktp_encrypted,ktp_type FROM occupant_profiles
+            WHERE room=? AND tenant=? AND start=?""",
+            (number,room["tenant"],room["start"])).fetchone()
+        if not row or not row["ktp_encrypted"]:
+            raise HTTPException(404, "Foto tidak tersedia.")
+        return Response(cipher().decrypt(row["ktp_encrypted"]), media_type=row["ktp_type"],
+                        headers={"Content-Disposition": "attachment", "Cache-Control": "no-store"})
 
 
 app.mount("/", StaticFiles(directory=WEB, html=True))
