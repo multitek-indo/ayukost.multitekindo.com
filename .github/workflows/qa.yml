@@ -1,7 +1,7 @@
 name: AyuKost QA
 on:
   pull_request:
-    branches: [main]
+    branches: [main, fix/ayukost-backend-v1.1]
 permissions:
   contents: read
 jobs:
