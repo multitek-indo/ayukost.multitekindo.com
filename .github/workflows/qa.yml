@@ -60,10 +60,7 @@ jobs:
           python-version: "3.12"
       - run: |
           python -m pip install -r requirements.txt httpx==0.28.1
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends mosquitto
-          sudo systemctl stop mosquitto
-          python tests/mqtt_local.py
+          python tests/mqtt_integration.py --wss
   installer:
     # Hosted, disposable runner only. Never connect to a deployment host.
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository

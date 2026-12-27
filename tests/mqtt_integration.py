@@ -116,6 +116,10 @@ async def exercise(port, password, admin):
 
 
 if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--wss", action="store_true")
+    wss = parser.parse_args().wss
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp)
         storage.ROOT = base / "database"
@@ -139,13 +143,18 @@ if __name__ == "__main__":
                        "--entrypoint", "mosquitto_passwd", image, "-b", "-c",
                        "/mosquitto/config/users", "qa", secret], check=True)
         cfg = folder / "mosquitto.conf"
-        cfg.write_text("listener 8883 0.0.0.0\nallow_anonymous false\n"
-                       "password_file /mosquitto/config/users\n"
-                       "certfile /mosquitto/config/cert.pem\nkeyfile /mosquitto/config/key.pem\n"
-                       "persistence false\nlog_type error\n")
+        tls = "certfile /mosquitto/config/cert.pem\nkeyfile /mosquitto/config/key.pem\n"
+        # Some versions of Mosquitto require one TCP listener even for a WSS-only test.
+        # Only the listener under test is mapped to the runner's loopback interface.
+        listeners = "listener 8883 0.0.0.0\nprotocol mqtt\n" + tls
+        if wss:
+            listeners += "listener 8084 0.0.0.0\nprotocol websockets\n" + tls
+        internal_port = 8084 if wss else 8883
+        cfg.write_text("allow_anonymous false\npassword_file /mosquitto/config/users\n"
+                       "persistence false\nlog_type error\n" + listeners)
         name = "ayukost-test-"+secrets.token_hex(5)
         proc = subprocess.Popen(docker + ["--name",name,"-v",f"{folder}:/mosquitto/config:ro",
-                       "-p",f"127.0.0.1:{port}:8883","--entrypoint","mosquitto",image,
+                       "-p",f"127.0.0.1:{port}:{internal_port}","--entrypoint","mosquitto",image,
                        "-c","/mosquitto/config/mosquitto.conf"])
         try:
             for _ in range(60):
@@ -156,7 +165,9 @@ if __name__ == "__main__":
                 except OSError:
                     time.sleep(.25)
             time.sleep(.5)
-            asyncio.run(exercise(port, secret, admin))
+            print("Testing WSS /mqtt" if wss else "Testing MQTT over TLS", flush=True)
+            with patch.object(mqtt_service, "MQTT_WSS_PORT", port if wss else 443):
+                asyncio.run(exercise(port, secret, admin))
         finally:
             subprocess.run(["docker", "stop", "-t", "2", name], check=False)
             proc.wait(timeout=10)
