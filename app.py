@@ -739,4 +739,52 @@ def read_ktp(number: int, req: Request):
                         headers={"Content-Disposition": "attachment", "Cache-Control": "no-store"})
 
 
+class CashflowEntry(Payload):
+    day: date
+    direction: Literal["income", "expense"]
+    amount: int = Field(ge=1, le=1000000000000, strict=True)
+    category: str = Field(min_length=1, max_length=80)
+    description: str = Field(max_length=500)
+
+
+def cashflow_period(start, end):
+    if start is None or end is None:
+        current = today()
+        start = start or current.replace(day=1)
+        end = end or current
+    if not date(2000,1,1) <= start <= end <= date(2100,12,31):
+        raise HTTPException(400, "Periode transaksi tidak valid.")
+    return start.isoformat(), end.isoformat()
+
+
+@app.get("/api/management/cashflow")
+def list_cashflow(req: Request, start: date | None = None, end: date | None = None,
+                  before: int = 0):
+    start, end = cashflow_period(start, end)
+    with authorized(req) as (con, _):
+        totals = dict(con.execute("""SELECT
+            COALESCE(SUM(CASE WHEN direction='income' THEN amount ELSE 0 END),0) AS income,
+            COALESCE(SUM(CASE WHEN direction='expense' THEN amount ELSE 0 END),0) AS expense
+            FROM cashflow WHERE day BETWEEN ? AND ?""", (start,end)).fetchone())
+        rows = [dict(row) for row in con.execute("""SELECT * FROM cashflow
+            WHERE day BETWEEN ? AND ? AND (?=0 OR id<?)
+            ORDER BY id DESC LIMIT 101""", (start,end,before,before))]
+        return {"start":start,"end":end,**totals,"net":totals["income"]-totals["expense"],
+                "entries":rows[:100],"next_before":rows[99]["id"] if len(rows)>100 else None}
+
+
+@app.post("/api/management/cashflow")
+def add_cashflow(data: CashflowEntry, req: Request):
+    category = management_text(data.category)
+    description = management_text(data.description)
+    if not category or not date(2000,1,1) <= data.day <= date(2100,12,31):
+        raise HTTPException(400, "Periksa kategori dan tanggal transaksi.")
+    with authorized(req, write=True) as (con, user):
+        entry = con.execute("""INSERT INTO cashflow(day,direction,amount,category,description,actor,created_at)
+            VALUES(?,?,?,?,?,?,?)""", (data.day.isoformat(),data.direction,data.amount,
+            category,description,user["name"],int(time.time())))
+        log(con,user["name"],f"Mencatat transaksi kas #{entry.lastrowid}")
+        return {"id":entry.lastrowid}
+
+
 app.mount("/", StaticFiles(directory=WEB, html=True))
