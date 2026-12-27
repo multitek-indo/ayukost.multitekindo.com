@@ -28,6 +28,26 @@ class Management(API):
         self.assertEqual(self.http.post("/api/rooms/1/end",json={"version":1}).status_code,200)
         self.assertIsNone(self.http.get(path).json()["profile"])
 
+    def test_identity_roundtrip(self):
+        import base64
+        path = "/api/management/occupants/1"
+        payload = {**self.lease, "phone":"08123", "address":"Alamat uji",
+                   "family_name":"Keluarga", "family_phone":"08124"}
+        self.assertEqual(self.http.put(path,json=payload).status_code,200)
+        raw = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=")
+        response = self.http.put(path+"/ktp",json={"version":1,"image":base64.b64encode(raw).decode()})
+        self.assertEqual(response.status_code,200,response.text)
+        import storage
+        with storage.db() as con:
+            encrypted = con.execute("SELECT ktp_encrypted FROM occupant_profiles WHERE room=1").fetchone()[0]
+        self.assertNotEqual(encrypted,raw)
+        self.assertEqual(storage.cipher().decrypt(encrypted),raw)
+        result = self.http.get(path+"/ktp")
+        self.assertEqual(result.content,raw)
+        self.assertEqual(result.headers["cache-control"],"no-store")
+        self.assertEqual(self.http.post("/api/rooms/1/end",json={"version":2}).status_code,200)
+        self.assertEqual(self.http.get(path+"/ktp").status_code,404)
+
     def test_cashflow_exports(self):
         from openpyxl import load_workbook
         path="/api/management/cashflow"
