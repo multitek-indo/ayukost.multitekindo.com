@@ -14,6 +14,50 @@ logger = logging.getLogger("uvicorn.error")
 INTERVAL = 30
 TIMEOUT = 12
 
+MQTT_WS_PATH = "/mqtt"
+MQTT_WSS_PORT = 443
+MQTT_CLIENT_PREFIX = "ayukost-hub"
+
+
+def mqtt_connection_options(unit):
+    """
+    Resolve MQTT transport without changing
+    existing database schema.
+
+    TLS + port 443 : MQTT over WSS
+    Other ports   : Existing MQTT TCP transport
+    """
+
+    port = int(unit["port"])
+    tls = bool(unit["tls"])
+
+    transport = (
+        "websockets"
+        if tls and port == MQTT_WSS_PORT
+        else "tcp"
+    )
+
+    options = {
+        "transport": transport,
+    }
+
+    if transport == "websockets":
+        options["websocket_path"] = MQTT_WS_PATH
+
+    return options
+
+
+def mqtt_client_id(unit):
+    """
+    Stable MQTT client ID per broker profile.
+
+    Main profile : ayukost-hub-00
+    Room profile : ayukost-hub-01 ... 60
+    """
+
+    profile_id = int(unit["key"][0])
+
+    return f"{MQTT_CLIENT_PREFIX}-{profile_id:02d}"
 
 def device_id(room):
     return f"ayukost-esp-{room:02d}"
@@ -127,18 +171,55 @@ class Channel:
         self.task = asyncio.create_task(self.run())
 
     async def run(self):
-        delay = 2
-        while True:
-            try:
-                import aiomqtt
-                unit = next(iter(self.units.values()))
-                password = cipher().decrypt(unit["secret"]).decode() if unit["secret"] else None
-                client = aiomqtt.Client(
-                    unit["host"], unit["port"], username=unit["username"] or None, password=password,
-                    identifier="ayu-hub-" + secrets.token_hex(6), timeout=8, keepalive=45,
-                    tls_context=self.bridge.tls if unit["tls"] else None,
-                    max_queued_incoming_messages=256, max_queued_outgoing_messages=64)
+        connection_options = mqtt_connection_options(unit)
+client_id = mqtt_client_id(unit)
+
+logger.info(
+    "MQTT connecting: profile=%d host=%s port=%d "
+    "transport=%s tls=%s client_id=%s",
+    unit["key"][0],
+    unit["host"],
+    unit["port"],
+    connection_options["transport"],
+    bool(unit["tls"]),
+    client_id,
+)
+
+client = aiomqtt.Client(
+    hostname=unit["host"],
+    port=int(unit["port"]),
+
+    username=unit["username"] or None,
+    password=password,
+
+    identifier=client_id,
+
+    timeout=8,
+    keepalive=45,
+
+    tls_context=(
+        self.bridge.tls
+        if unit["tls"]
+        else None
+    ),
+
+    max_queued_incoming_messages=256,
+    max_queued_outgoing_messages=64,
+
+    **connection_options,
+)
                 async with client:
+    logger.info(
+        "MQTT connected: profile=%d client_id=%s "
+        "transport=%s",
+        unit["key"][0],
+        client_id,
+        connection_options["transport"],
+    )
+
+    codes = await client.subscribe(
+        [(u["state"], 1) for u in self.units.values()]
+    )
                     codes = await client.subscribe([(u["state"], 1) for u in self.units.values()])
                     if not codes or any(getattr(c, "value", c) >= 128 for c in codes):
                         raise PermissionError("subscribe")
