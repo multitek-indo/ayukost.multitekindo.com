@@ -437,3 +437,9 @@ dd{font-weight:600;text-align:right}
   #brokerForm .pair,#customForm .pair{grid-template-columns:1.4fr 1fr}
   #customForm .check{margin-top:32px}
 }
+
+/* Management labels only */
+.roomLocation{display:block;font-size:10px;overflow-wrap:anywhere;line-height:1.1}
+.cell:has(.roomLocation){flex-wrap:wrap;height:auto;min-height:60px;padding:4px}
+.cell .roomLocation{flex-basis:100%;text-align:center}
+aside .brand{overflow-wrap:anywhere;min-width:0}

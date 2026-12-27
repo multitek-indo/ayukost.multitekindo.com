@@ -4,7 +4,7 @@ const dialog = $('#dialog');
 const pages = {
   home: ['Ringkasan', 'home'], rooms: ['Daftar kamar', 'door'],
   schedule: ['Jadwal listrik', 'calendar'], logs: ['Riwayat aktivitas', 'history'],
-  users: ['Pengguna', 'users'], mqtt: ['Koneksi MQTT', 'wifi']
+  users: ['Pengguna', 'users'], mqtt: ['Koneksi MQTT', 'wifi'], cashflow: ['Cashflow','history'], property: ['Pengaturan kos','building']
 };
 const states = {
   active: ['Aktif', 'bolt'], grace: ['Kompensasi', 'clock'],
@@ -64,7 +64,7 @@ function signedOut() {
   $('#loginForm').elements.password.type='password';
   $('#loginForm [data-action="eye"]').innerHTML = icon('eye');
   $('#loginForm [data-action="eye"]').setAttribute('aria-label','Tampilkan kata sandi');
-  page='home'; query=filter=''; eventRoom=0; layout='grid';
+  page='home'; cashStart=cashEnd=''; query=filter=''; eventRoom=0; layout='grid';
   theme({mode:'light',palette:'jade'});
   document.title = 'Masuk · AyuKost';
 }
@@ -94,13 +94,14 @@ function nav() {
   $('.sim').innerHTML=icon(data.mode==='simulation'?'flask':'wifi',16)+({simulation:'Simulasi',monitor:'Pantau',auto:'Otomatis'})[data.mode];
   const link = key => `<button ${action('nav',key)} ${key===page?'aria-current="page"':''}>
     ${icon(pages[key][1])}${pages[key][0]}</button>`;
-  $('#nav').innerHTML = `<small>Menu utama</small>${['home','rooms','schedule','logs'].map(link).join('')}
-    ${admin ? '<small>Administrasi</small>' + link('users') + link('mqtt') : ''}`;
+  $('#nav').innerHTML = `<small>Menu utama</small>${['home','rooms','schedule','logs','cashflow'].map(link).join('')}
+    ${admin ? '<small>Administrasi</small>' + link('users') + link('mqtt') + link('property') : ''}`;
   const name = data.user.name;
   $('#account').innerHTML = `<span class="avatar">${esc(name.slice(0,1).toUpperCase())}</span>
     <span><strong>${esc(name)}</strong><small>${admin?'Super admin':'Pengelola'}</small></span>`;
   $('#pageTitle').textContent = pages[page][0];
-  document.title = pages[page][0]+' · AyuKost';
+  document.title = pages[page][0]+' · '+(data.property_name || 'AyuKost');
+  $('aside .brand').lastChild.textContent = data.property_name || 'AyuKost';
   $('.bell').classList.toggle('dot', attention().length > 0);
   $('#add').hidden = !['home','rooms'].includes(page);
   $('#add').disabled = !count('empty');
@@ -145,7 +146,7 @@ function viewToggle() {
 }
 function matchesRoom(r) {
   const q = query.trim().toLowerCase();
-  return (!q || num(r.id).includes(q) || `kamar ${num(r.id)}`.includes(q) || r.tenant.toLowerCase().includes(q))
+  return (!q || num(r.id).includes(q) || `kamar ${num(r.id)}`.includes(q) || r.tenant.toLowerCase().includes(q) || (r.location||'').toLowerCase().includes(q))
     && (!filter || r.state===filter || (filter==='on' && r.on) ||
       (filter==='occupied' && (r.on || r.state==='off')) || (filter==='alert' && attention().some(a => a.id===r.id)));
 }
@@ -159,12 +160,12 @@ function roomsView() {
     return `<div class="grid">${rooms.map(r => {
       const name = esc(`Kamar ${num(r.id)} · ${r.tenant || 'Kosong'} · ${states[r.state][0]}`);
       return `<button class="cell ${r.state}" ${action('room',r.id)} title="${name}" aria-label="${name}">
-        ${num(r.id)}${icon(states[r.state][1],15)}</button>`;
+        ${num(r.id)}${icon(states[r.state][1],15)}${r.location?`<small class="roomLocation">${esc(r.location)}</small>`:''}</button>`;
     }).join('')}</div>`;
   }
   return `<div class="tableWrap"><table><thead><tr><th>Kamar</th><th>Penghuni</th><th>Status</th>
     <th>Jatuh tempo</th><th>Kompensasi</th><th>Putus otomatis</th><th></th></tr></thead><tbody>
-    ${rooms.map(r => `<tr ${action('room',r.id)}><td><button class="link" ${action('room',r.id)}>${num(r.id)}</button></td>
+    ${rooms.map(r => `<tr ${action('room',r.id)}><td><button class="link" ${action('room',r.id)}>${num(r.id)}</button>${r.location?`<small class="roomLocation">${esc(r.location)}</small>`:''}</td>
       <td>${esc(r.tenant || '—')}${r.sample ? ' · Contoh' : ''}</td><td>${badge(r)}</td><td>${fmt(r.due)}</td>
       <td>${r.start?r.grace+' hari':'—'}</td><td>${fmt(r.cutoff)}</td><td>${icon('next',16)}</td></tr>`).join('')}
     </tbody></table></div>`;
@@ -221,6 +222,50 @@ function usersPage(list) {
       ${!u.admin&&u.enabled?`<button class="secondary" ${action('resetUser',esc(u.name))}>${icon('key',16)}Reset password</button>`:''}
       ${u.admin?'':`<button class="secondary" ${action(u.enabled?'disable':'enable',esc(u.name))}>${u.enabled?'Nonaktifkan':'Aktifkan'}</button>`}</div>`).join('')}</section>`;
 }
+let cashStart='',cashEnd='';
+const rupiah = value => 'Rp '+Number(value).toLocaleString('id-ID');
+function cashQuery(before=0){
+  const q=new URLSearchParams();
+  if(cashStart) q.set('start',cashStart);
+  if(cashEnd) q.set('end',cashEnd);
+  if(before) q.set('before',before);
+  return '?'+q.toString();
+}
+function cashRows(rows){
+  return rows.map(r=>`<tr><td>${esc(r.day)}</td><td>${r.direction==='income'?'Pemasukan':'Pengeluaran'}</td><td>${esc(r.category)}</td><td>${esc(r.description)}</td><td>${rupiah(r.amount)}</td><td>${esc(r.actor)}</td></tr>`).join('');
+}
+function cashflowPage(c){
+  const q='?'+new URLSearchParams({start:c.start,end:c.end}).toString();
+  return `<section class="panel spacious"><div class="panelTitle"><h2>Arus kas</h2><button class="primary" ${action('cashAdd')}>Tambah transaksi</button></div>
+  <form id="cashFilter"><div class="pair"><label>Dari<input name="start" type="date" required value="${esc(c.start)}"></label><label>Sampai<input name="end" type="date" required value="${esc(c.end)}"></label></div><button class="secondary">Terapkan periode</button></form>
+  <dl>${pair('Pemasukan',rupiah(c.income))}${pair('Pengeluaran',rupiah(c.expense))}${pair('Arus kas bersih periode',rupiah(c.net))}</dl>
+  <div class="actions"><a class="secondary" href="/api/management/cashflow/export.xlsx${esc(q)}" download>Export Excel</a><a class="secondary" href="/api/management/cashflow/export.pdf${esc(q)}" download>Export PDF</a></div>
+  <div class="tableWrap"><table><thead><tr><th>Tanggal</th><th>Jenis</th><th>Kategori</th><th>Deskripsi</th><th>Nominal</th><th>Pengguna</th></tr></thead><tbody id="cashRows">${cashRows(c.entries)}</tbody></table></div>
+  <button class="secondary" ${action('cashMore',c.next_before||'')} ${c.next_before?'':'hidden'}>Muat lebih banyak</button></section>`;
+}
+function cashForm(){
+  modal('Tambah transaksi',`<form id="cashForm"><label>Tanggal<input type="date" name="day" required value="${data.today}"></label><label>Jenis<select name="direction"><option value="income">Pemasukan</option><option value="expense">Pengeluaran</option></select></label><label>Nominal rupiah<input type="number" name="amount" required min="1" max="1000000000000" step="1"></label><label>Kategori<input name="category" required maxlength="80"></label><label>Deskripsi<input name="description" maxlength="500"></label><button class="primary wide">Simpan transaksi</button></form>`);
+}
+function propertyPage(){
+  return `<section class="panel spacious"><h2>Nama kos</h2><form id="propertyForm"><label>Nama<input name="name" required maxlength="100" value="${esc(data.property_name)}"></label><button class="primary">Simpan nama</button></form></section>
+  <section class="panel spacious"><h2>Lokasi kamar</h2><form id="locationForm"><div class="pair"><label>Kamar awal<input type="number" name="first" min="1" max="60" required value="1"></label><label>Kamar akhir<input type="number" name="last" min="1" max="60" required value="10"></label></div><label>Label lokasi<input name="label" maxlength="80" placeholder="LANTAI 1"></label><button class="primary">Simpan lokasi</button></form><div class="tableWrap"><table><thead><tr><th>Kamar</th><th>Lokasi</th></tr></thead><tbody>${data.rooms.map(r=>`<tr><td>${num(r.id)}</td><td>${esc(r.location||'—')}</td></tr>`).join('')}</tbody></table></div></section>`;
+}
+async function occupantForm(r){
+  if(!r) return toast('Tidak ada kamar kosong.');
+  if(r.sample) return leaseForm(r);
+  const result=await api('management/occupants/'+r.id);
+  const p=result.profile||{};
+  const field=(name,label,max)=>`<label>${label}<input name="${name}" required maxlength="${max}" value="${esc(p[name])}"></label>`;
+  modal('Registrasi · '+label(r),`<form id="occupantForm" data-version="${result.version}">
+  <label>Kamar<select name="room"><option value="${r.id}">Kamar ${num(r.id)} · ${esc(r.location||'')}</option></select></label>
+  <label>Nama penghuni<input name="tenant" required maxlength="64" value="${esc(result.tenant)}"></label>
+  ${field('phone','Nomor HP',40)}${field('address','Alamat asal',500)}${field('family_name','Nama keluarga / orang tua',100)}${field('family_phone','Nomor HP keluarga',40)}
+  <label>Tanggal masuk<input name="start" type="date" required value="${esc(result.start||data.today)}"></label>
+  <div class="pair"><label>Kompensasi (hari)<input name="grace" type="number" min="0" max="31" required value="${r.start?r.grace:3}"></label><label>Bulan dibayar<input name="paid" type="number" min="0" max="1200" required value="${r.paid||0}"></label></div>
+  <label>Foto KTP (JPEG/PNG, maks. 2 MiB)<input name="ktp" type="file" accept="image/jpeg,image/png"></label>
+  ${p.has_ktp?`<a href="/api/management/occupants/${r.id}/ktp" download>Unduh foto KTP tersimpan</a>`:''}
+  <button class="primary wide">Simpan registrasi</button></form>`);
+}
 async function render() {
   const request = ++ticket;
   let html;
@@ -229,6 +274,8 @@ async function render() {
   if (page==='logs') html=logsPage(await api('events?room='+eventRoom));
   if (page==='users') html=usersPage(await api('users'));
   if (page==='mqtt') html=mqttPage(await api('mqtt'));
+  if (page==='property') html=propertyPage();
+  if (page==='cashflow') html=cashflowPage(await api('management/cashflow'+cashQuery()));
   if (request!==ticket || !data) return;
   const sample = data.rooms.some(r=>r.sample);
   const notice = sample ? `<div class="notice">${icon('flask',17)}<span>Kamar bertanda contoh hanya untuk uji coba. Kosongkan sebelum mengisi sewa asli.</span>
@@ -247,10 +294,10 @@ async function refresh(quiet=false) {
   }
   data = result;
   offset = data.now*1000 - Date.now();
-  if (quiet && old && old.mode===data.mode && old.today===data.today && JSON.stringify(old.rooms)===JSON.stringify(data.rooms)
+  if (quiet && old && old.property_name===data.property_name && old.mode===data.mode && old.today===data.today && JSON.stringify(old.rooms)===JSON.stringify(data.rooms)
     && JSON.stringify(old.user)===JSON.stringify(data.user) && old.events[0]?.id===data.events[0]?.id) return;
   theme(data.user);
-  if (!data.user.admin && ['users','mqtt'].includes(page)) page='home';
+  if (!data.user.admin && ['users','mqtt','property'].includes(page)) page='home';
   $('#login').hidden = true;
   $('#shell').hidden = false;
   nav();
@@ -287,7 +334,7 @@ function pair(key, val) {
   return `<div><dt>${key}</dt><dd>${val}</dd></div>`;
 }
 function roomDetail(r) {
-  if (!r.start) return leaseForm(r);
+  if (!r.start) return occupantForm(r);
   modal(label(r), `<div class="resident"><span class="avatar">${esc(r.tenant[0].toUpperCase())}</span>
     <span><strong>${esc(r.tenant)}</strong><small>${r.va} VA · Target ${r.on?'menyala':'mati'}</small></span>${badge(r)}</div>
     <dl>${r.device?pair('Mode',r.device.automatic?'Otomatis':'Pantau')+pair('Balasan perangkat',r.device.online?kindName(r.device)+' · '+powerLabel(r.device.reported):'Belum terkonfirmasi'):''}${pair('Tanggal masuk',fmt(r.start,true))}${pair('Jatuh tempo',fmt(r.due,true))}
@@ -297,6 +344,7 @@ function roomDetail(r) {
     <button class="primary wide" ${action('extend',r.id)}>${icon('calendar',18)}Lanjutkan periode</button>
     <div class="actions"><button class="secondary" ${action('edit',r.id)}>${icon('edit',16)}Ubah sewa</button>
       <button class="dangerText" ${action('end',r.id)}>Akhiri sewa</button></div>
+    <button class="secondary wide" ${action('occupant',r.id)}>Registrasi / identitas penghuni</button>
     <button class="link wide" ${action('roomLog',r.id)}>Riwayat kamar ${icon('arrow',16)}</button>`);
 }
 function leaseForm(r) {
@@ -410,7 +458,10 @@ async function click(button) {
     case 'layout': layout=id; return render();
     case 'room': return roomDetail(r);
     case 'roomLog': eventRoom=r.id; return go('logs');
-    case 'add': return leaseForm();
+    case 'add': return occupantForm(data.rooms.find(x=>!x.start));
+    case 'occupant': return occupantForm(r);
+    case 'cashAdd': return cashForm();
+    case 'cashMore': { const result=await api('management/cashflow'+cashQuery(id)); $('#cashRows').insertAdjacentHTML('beforeend',cashRows(result.entries)); button.hidden=!result.next_before; button.dataset.id=result.next_before||''; return; }
     case 'edit': return leaseForm(r);
     case 'extend': {
       const note = days(r.next_cutoff)<=0?'Masih menunggak setelah satu periode. Target tetap OFF.'
@@ -477,6 +528,27 @@ async function submit(form) {
         paid:+inputs.paid,version:r.version};
       await api('rooms/'+r.id,'PUT',payload);
       return changed('Sewa kamar '+num(r.id)+' disimpan.');
+    }
+    case 'propertyForm': await api('management/property','PUT',inputs); return changed('Nama kos disimpan.');
+    case 'locationForm': await api('management/locations','PUT',{first:+inputs.first,last:+inputs.last,label:inputs.label}); return changed('Lokasi kamar disimpan.');
+    case 'cashFilter': cashStart=inputs.start; cashEnd=inputs.end; return render();
+    case 'cashForm': await api('management/cashflow','POST',{...inputs,amount:+inputs.amount}); return changed('Transaksi dicatat.');
+    case 'occupantForm': {
+      const number=+form.elements.room.value;
+      const version=+form.dataset.version;
+      const file=form.elements.ktp.files[0];
+      let image;
+      if(file){
+        if(file.size>2097152) throw Error('Foto maksimum 2 MiB.');
+        image=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(',')[1]);reader.onerror=()=>reject(Error('Foto gagal dibaca.'));reader.readAsDataURL(file);});
+      }
+      const {room,ktp,...payload}=inputs;
+      await api('management/occupants/'+number,'PUT',{...payload,grace:+inputs.grace,paid:+inputs.paid,version});
+      if(image){
+        try {await api('management/occupants/'+number+'/ktp','PUT',{image,version:version+1});}
+        catch(err){await refresh();throw Error('Registrasi tersimpan, foto belum tersimpan: '+err.message);}
+      }
+      return changed('Registrasi penghuni disimpan.');
     }
     case 'newUserForm': await api('users','POST',inputs); return changed('Pengguna ditambahkan.');
     case 'passwordForm': await api('password','POST',inputs); signedOut(); return toast('Kata sandi diganti. Masuk kembali.');
