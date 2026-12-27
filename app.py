@@ -34,9 +34,33 @@ logger = logging.getLogger("uvicorn.error")
 
 
 def reconcile():
+    day = today()
+    now = int(time.time())
+
+    # Avoid taking a write lock when no changes are needed.
+    with db() as con:
+        expired = con.execute(
+            "SELECT 1 FROM sessions WHERE expires<=? LIMIT 1",
+            (now,)
+        ).fetchone()
+
+        changed = any(
+            details(row, day)["state"] != row["last_state"]
+            for row in con.execute(
+                "SELECT * FROM rooms WHERE start IS NOT NULL"
+            )
+        )
+
+    if not expired and not changed:
+        return
+
+    # Re-evaluate current state under the write transaction.
     with db(True) as con:
         sync(con, today())
-        con.execute("DELETE FROM sessions WHERE expires<=?", (int(time.time()),))
+        con.execute(
+            "DELETE FROM sessions WHERE expires<=?",
+            (int(time.time()),)
+        )
 
 
 async def tick():
@@ -248,12 +272,15 @@ def login(data: Credentials, response: Response, req: Request):
 def reset_user(name: str, req: Request):
     code = secrets.token_hex(4).upper()
     until = int(time.time()) + 900
+    with authorized(req, admin=True):
+        pass
+    reset_hash = password_hash(secrets.token_urlsafe(32))
     with authorized(req, write=True, admin=True) as (con, user):
         if not con.execute("SELECT 1 FROM reset_config").fetchone():
             raise HTTPException(409, "Atur password sementara di VPS dengan storage.py reset-default.")
         if not con.execute("""UPDATE users SET password=?,reset_until=?,reset_digest=?
             WHERE name=? AND enabled=1 AND admin=0""",
-            (password_hash(secrets.token_urlsafe(32)), until, digest(code), name)).rowcount:
+            (reset_hash, until, digest(code), name)).rowcount:
             raise HTTPException(400, "Hanya pengelola aktif yang dapat direset.")
         con.execute("DELETE FROM sessions WHERE username=?", (name,))
         log(con, user["name"], "Mereset kata sandi pengelola " + name)
@@ -537,8 +564,12 @@ def automation(number: int, data: Automation, req: Request):
         get_device(con, number)
         u = read_config(con)[1][number - 1]
         if data.automatic:
-            if u["sample"] or not req.app.state.bridge.status(u)["online"]:
-                raise HTTPException(409, "Perlu perangkat online dan kamar tanpa data contoh.")
+            status = req.app.state.bridge.status(u)
+            if u["sample"] or not status["online"] or status["kind"] != "esp32":
+                raise HTTPException(
+                    409,
+                    "Mode otomatis memerlukan ESP32 fisik online dan kamar tanpa data contoh."
+                )
             if u["version"] != data.version or u["target"] != data.target:
                 raise HTTPException(409, "Jadwal berubah. Periksa kembali target kamar.")
         con.execute("UPDATE devices SET automatic=? WHERE room=?", (data.automatic, number))

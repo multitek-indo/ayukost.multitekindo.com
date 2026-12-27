@@ -1,4 +1,5 @@
 import hashlib
+import logging
 import hmac
 import os
 import secrets
@@ -14,6 +15,9 @@ from billing import ROOM_COUNT, details
 
 ROOT = Path(os.getenv("AYUKOST_DATA", "data")).resolve()
 password_lock = threading.Lock()
+write_lock = threading.Lock()
+logger = logging.getLogger("uvicorn.error")
+DB_TIMEOUT = 5
 
 
 def digest(value):
@@ -39,14 +43,53 @@ def cipher():
 
 @contextmanager
 def db(write=False):
-    con = sqlite3.connect(f"file:{ROOT / 'ayukost.sqlite3'}?mode=rw", uri=True, timeout=5)
-    con.row_factory = sqlite3.Row
+    acquired = False
+    con = None
+    started = time.monotonic()
+    transaction_started = None
+
     try:
+        if write:
+            acquired = write_lock.acquire(timeout=DB_TIMEOUT)
+            if not acquired:
+                raise sqlite3.OperationalError(
+                    "database write queue timeout"
+                )
+
+        con = sqlite3.connect(
+            (ROOT / "ayukost.sqlite3").as_uri() + "?mode=rw",
+            uri=True,
+            timeout=DB_TIMEOUT
+        )
+
+        con.row_factory = sqlite3.Row
+
         with con:
-            con.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            con.execute(
+                "BEGIN IMMEDIATE" if write else "BEGIN"
+            )
+            transaction_started = time.monotonic()
             yield con
+
     finally:
-        con.close()
+        try:
+            if con is not None:
+                con.close()
+        finally:
+            if acquired:
+                write_lock.release()
+
+        if write:
+            elapsed = time.monotonic() - started
+            if elapsed >= 1:
+                duration = (
+                    time.monotonic() - transaction_started
+                    if transaction_started is not None else 0
+                )
+                logger.warning(
+                    "Slow database write: total=%.3fs transaction=%.3fs",
+                    elapsed, duration
+                )
 
 
 def log(con, who, action, room=None):
