@@ -1,0 +1,226 @@
+"""Browser regression with isolated, synthetic tenants. Run from the repository root."""
+import os
+import secrets
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright, expect
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import storage
+
+
+def exercise(browser, url, password, temporary):
+    errors = []
+    page = browser.new_page(viewport={"width": 1440, "height": 1000}, locale="id-ID")
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.set_default_timeout(7000)
+
+    def click(key):
+        page.locator('[data-action="' + key + '"]:visible').first.click()
+
+    def shot(name):
+        page.screenshot(path=f"previews/{name}.png", animations="disabled", full_page=name != "detail")
+
+    page.goto(url)
+    expect(page.locator("#loginForm")).to_be_visible()
+    shot("login")
+    page.fill("[name=username]", "admin")
+    page.fill("[name=password]", password)
+    page.click("#loginForm .primary")
+    expect(page.locator(".cell.empty")).to_have_count(60)
+    expect(page.locator(".cell.empty svg")).to_have_count(60)
+    page.click('[data-action=nav][data-id=property]')
+    page.fill("#propertyForm [name=name]", "Kos Uji")
+    page.click("#propertyForm .primary")
+    expect(page.locator("#toast")).to_contain_text("Nama kos disimpan.")
+    page.fill("#locationForm [name=label]", "LANTAI 1")
+    page.click("#locationForm .primary")
+    expect(page.locator("#locationForm").locator("xpath=..").locator("tbody tr").filter(has_text="LANTAI 1")).to_have_count(10)
+    page.click('[data-action=nav][data-id=home]')
+    expect(page.locator(".cell .roomLocation")).to_have_count(10)
+    expect(page.locator(".cell.empty svg")).to_have_count(60)
+    shot("lokasi-kamar")
+    page.click('.cell[data-id="1"]')
+    page.select_option("#leaseForm [name=room]", "15")
+    click("occupant")
+    expect(page.locator("#occupantForm [name=room]")).to_have_value("15")
+    for key, value in {"tenant":"QA", "phone":"08123", "address":"Kota", "family_name":"QA",
+                       "family_phone":"08124", "paid":"1", "grace":"4"}.items():
+        page.fill(f"#occupantForm [name={key}]", value)
+    page.set_input_files('#occupantForm [name=ktp]', "previews/lokasi-kamar.png")
+    page.click("#occupantForm .primary")
+    expect(page.locator('.cell.active[data-id="15"]')).to_be_visible()
+    expect(page.locator('.cell.empty[data-id="1"]')).to_be_visible()
+    page.click('.cell[data-id="15"]')
+    # Another operator extends the lease after the dashboard has loaded.
+    other = page.request.post(url+"/api/rooms/15/extend", data={"version":2}, headers={"X-AyuKost":"1"})
+    assert other.ok, other.status
+    click("occupant")
+    expect(page.locator("#toast")).to_contain_text("Data kamar telah berubah")
+    expect(page.locator("#dialog")).to_be_hidden()
+    page.click('.cell[data-id="15"]')
+    click("occupant")
+    expect(page.locator("#occupantForm [name=paid]")).to_have_value("2")
+    expect(page.locator("#occupantForm [name=grace]")).to_have_value("4")
+    with page.expect_download() as photo:
+        page.locator("#occupantForm a[download]").click()
+    assert photo.value.path().read_bytes() == Path("previews/lokasi-kamar.png").read_bytes()
+    click("close")
+    page.click('.cell[data-id="15"]')
+    click("end")
+    click("vacate")
+    expect(page.locator(".cell.empty")).to_have_count(60)
+    page.click('[data-action=nav][data-id=cashflow]')
+    click("cashAdd")
+    page.fill("#cashForm [name=amount]", "850000")
+    page.fill("#cashForm [name=category]", "Sewa")
+    page.click("#cashForm .primary")
+    expect(page.locator("#cashRows")).to_contain_text("Sewa")
+    for ext in ("xlsx", "pdf"):
+        with page.expect_download() as download:
+            page.locator(f'a[href*="export.{ext}"]').click()
+        assert download.value.suggested_filename.endswith("." + ext)
+    shot("cashflow")
+    page.fill("#cashFilter [name=start]", "2099-01-01")
+    page.fill("#cashFilter [name=end]", "2001-01-01")
+    page.click("#cashFilter button")
+    expect(page.locator("#toast")).to_contain_text("Tanggal akhir")
+    expect(page.locator("#cashRows")).to_contain_text("Sewa")
+    page.click('[data-action=nav][data-id=home]')
+    click("simulation")
+    click("loadSamples")
+    expect(page.locator(".cell.active")).to_have_count(44)
+    for state in ("active", "grace", "off", "empty"):
+        assert page.locator(f".cell.{state} svg").count() == page.locator(f".cell.{state}").count()
+    expect(page.locator("#toast")).to_be_hidden(timeout=6000)
+    shot("ringkasan")
+    page.click('.cell[data-id="8"]')
+    shot("detail")
+    click("extend")
+    click("paid")
+    expect(page.locator('.cell.active[data-id="8"]')).to_be_visible()
+    page.click('.cell[data-id="6"]')
+    page.fill("[name=tenant]", "Uji Penghuni")
+    page.fill("[name=grace]", "0")
+    page.click("#leaseForm .primary")
+    expect(page.locator('.cell.off[data-id="6"]')).to_be_visible()
+    click("clearSamples")
+    click("clearConfirmed")
+    expect(page.locator(".cell.empty")).to_have_count(59)
+    page.click('[data-action=nav][data-id=rooms]')
+    page.fill("#search", "Uji Penghuni")
+    expect(page.locator("tbody tr")).to_have_count(1)
+    page.click("tbody tr button")
+    click("end")
+    click("vacate")
+    page.click('[data-action=nav][data-id=home]')
+    expect(page.locator(".cell.empty")).to_have_count(60)
+    click("simulation")
+    click("loadSamples")
+    expect(page.locator(".cell.active")).to_have_count(44)
+    click("theme")
+    page.click('[data-action=mode][data-id=dark]')
+    page.click('[data-action=palette][data-id=indigo]')
+    click("saveTheme")
+    expect(page.locator("#toast")).to_be_hidden(timeout=6000)
+    page.reload()
+    expect(page.locator("html")).to_have_attribute("data-mode", "dark")
+    expect(page.locator("html")).to_have_attribute("data-palette", "indigo")
+    shot("gelap")
+    for width in (1280, 1024, 768, 390, 360):
+        page.set_viewport_size({"width":width, "height":860})
+        expect(page.locator(".cell")).to_have_count(60)
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth"), width
+        if width == 390:
+            shot("ponsel")
+    click("menu")
+    page.click('[data-action=nav][data-id=mqtt]')
+    expect(page.locator("#brokerForm")).to_be_visible()
+    expect(page.locator("#deviceLive .cell")).to_have_count(60)
+    page.set_viewport_size({"width":1440,"height":980})
+    shot("mqtt")
+    page.click('#deviceLive [data-id="60"][data-action="device"]')
+    expect(page.locator("#deviceStatus")).to_contain_text("ayukost/v1/60/cmd")
+    click("custom")
+    expect(page.locator("#customForm")).to_be_visible()
+    click("close")
+    page.set_viewport_size({"width":390,"height":860})
+    page.fill("[name=host]", "broker.example")
+    page.fill("[name=username]:visible", "tenant-test")
+    page.fill("[name=password]:visible", secrets.token_urlsafe(15))
+    page.click("#brokerForm button.primary")
+    expect(page.locator("#brokerForm [name=password]")).to_have_value("")
+    click("menu")
+    page.click('[data-action=nav][data-id=users]')
+    click("newUser")
+    worker = secrets.token_urlsafe(16)
+    page.fill("#newUserForm [name=username]", "pengelola")
+    page.fill("#newUserForm [name=password]", worker)
+    page.click("#newUserForm .primary")
+    expect(page.locator(".user")).to_have_count(2)
+    click("resetUser")
+    click("doReset")
+    code=page.locator(".resetCode").inner_text()
+    click("resetDone")
+    click("menu")
+    click("logout")
+    page.fill("#loginForm [name=username]", "pengelola")
+    page.fill("#loginForm [name=password]", temporary)
+    page.click("#loginForm .primary")
+    page.fill("#completeReset [name=code]", code)
+    worker=secrets.token_urlsafe(18)
+    page.fill("#completeReset [name=new]", worker)
+    page.click("#completeReset .primary")
+    expect(page.locator("#dialog")).to_be_hidden()
+    page.fill("#loginForm [name=username]", "pengelola")
+    page.fill("#loginForm [name=password]", worker)
+    page.click("#loginForm .primary")
+    expect(page.locator(".cell")).to_have_count(60)
+    click("menu")
+    expect(page.locator("nav [data-id=mqtt]")).to_have_count(0)
+    expect(page.locator("nav [data-id=users]")).to_have_count(0)
+    click("logout")
+    expect(page.locator("#loginForm")).to_be_visible()
+    assert not errors, errors
+    print("Desktop, ponsel, simulasi, transaksi, tema, pencarian dan keluar lulus.")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as folder:
+        storage.ROOT = Path(folder)
+        password = secrets.token_urlsafe(18)
+        storage.init(password)
+        storage.migrate()
+        temporary=secrets.token_urlsafe(15)
+        storage.set_reset_default(temporary)
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = str(sock.getsockname()[1])
+        env = dict(os.environ, AYUKOST_DATA=folder, AYUKOST_HOSTS="127.0.0.1", AYUKOST_HTTPS="0")
+        server = subprocess.Popen([sys.executable, "-m", "uvicorn", "app:app", "--host", "127.0.0.1",
+                                   "--port", port, "--no-proxy-headers"], env=env)
+        url = "http://127.0.0.1:" + port
+        try:
+            for _ in range(50):
+                if server.poll() is not None:
+                    raise RuntimeError("Server uji gagal")
+                try:
+                    urllib.request.urlopen(url + "/api/health", timeout=1).close()
+                    break
+                except OSError:
+                    time.sleep(0.15)
+            with sync_playwright() as p:
+                browser = p.chromium.launch()
+                try:
+                    exercise(browser, url, password, temporary)
+                finally:
+                    browser.close()
+        finally:
+            server.terminate()
+            server.wait(timeout=10)

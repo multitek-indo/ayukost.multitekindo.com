@@ -1,0 +1,89 @@
+"""Only run in a disposable hosted CI runner, never on a VPS."""
+import os
+import secrets
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import pexpect
+
+if os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
+    sys.exit("CI hosted runner required")
+
+
+def run(*args):
+    return subprocess.check_output(args, text=True).strip()
+
+
+def perform(script, initial=False):
+    p = pexpect.spawn("sudo", ["env","PATH="+os.environ["PATH"],"bash",str(script)],
+                      timeout=160, encoding="utf-8", echo=False)
+    p.logfile_read = sys.stdout
+    if initial:
+        pw = secrets.token_urlsafe(24)
+        for question in ("Kata sandi awal admin", "Ulangi kata sandi"):
+            p.expect_exact(question)
+            p.sendline(pw)
+    if not initial:
+        pw = secrets.token_urlsafe(24)
+        for question in ("Password sementara untuk reset pengguna", "Ulangi password sementara"):
+            p.expect_exact(question)
+            p.sendline(pw)
+    p.expect(pexpect.EOF)
+    p.close()
+    assert p.exitstatus == 0
+
+
+def sql(statement):
+    return run("sudo","-u","ayukost","python3","-c",
+               "import sqlite3,sys; db=sqlite3.connect('/var/lib/ayukost/ayukost.sqlite3'); "
+               "print(db.execute(sys.argv[1]).fetchall()); db.commit()",statement)
+
+
+def health():
+    return run("curl", "-fsS", "-H","Host: ayukost.example", "http://127.0.0.1:18960/api/health")
+
+
+baseline = "e1503660453d1a600e7d020fad07d561d98d3c5f"
+with tempfile.TemporaryDirectory() as folder:
+    if subprocess.run(["git","cat-file","-e",baseline+"^{commit}"]).returncode:
+        sys.exit("Baseline is missing. Use the recorded pre-MQTT revision.")
+    blob = subprocess.check_output(["git", "archive", baseline])
+    subprocess.run(["tar","-x","-C",folder],input=blob,check=True)
+    perform(Path(folder)/"deploy/install.sh",initial=True)
+    sql("UPDATE rooms SET tenant='QA',start='2026-03-31',paid=4,grace=3 WHERE id=41")
+    sql("INSERT INTO users(name,password) SELECT 'operator',password FROM users WHERE admin=1")
+    sql("UPDATE broker SET host='broker.example',username='tester'")
+    key = run("sudo","sha256sum","/var/lib/ayukost/broker.key")
+    drop="/etc/systemd/system/ayukost.service.d"
+    run("sudo","mkdir","-p",drop)
+    subprocess.run(["sudo","tee",drop+"/cloudflare.conf"],
+                   input=b"[Service]\nEnvironment=AYUKOST_HOSTS=127.0.0.1,ayukost.example\nEnvironment=AYUKOST_HTTPS=1\n",
+                   stdout=subprocess.DEVNULL,check=True)
+    perform("deploy/upgrade.sh")
+    assert "mqtt-1" in health() and '"version":"1.2.1"' in health()
+    assert "simulation" in health()
+    assert key == run("sudo","sha256sum","/var/lib/ayukost/broker.key")
+    assert sql("SELECT count(*) FROM devices") == "[(60,)]"
+    assert sql("SELECT count(*) FROM users") == "[(2,)]"
+    assert sql("SELECT host,active FROM broker") == "[('broker.example', 0)]"
+    assert sql("SELECT tenant,paid,grace FROM rooms WHERE id=41") == "[('QA', 4, 3)]"
+    print("PASS legacy upgrade, lease, users, broker key, inactive profile and public Host")
+    # Prepare a real backup with the installed interpreter and check that
+    # the staged copy preserves account/room data without touching runtime.
+    backup = run("sudo", "bash", "deploy/backup.sh").split()[-1]
+    dest = str(Path(folder)/"verified")
+    run("sudo", "/opt/ayukost/.venv/bin/python", "-I", "deploy/prepare_restore.py", backup, dest)
+    run("sudo", "chown", "-R", str(os.getuid()), dest)  # disposable runner fixture
+    check = run("sudo", "python3", "-c",
+                "import sqlite3,sys; db=sqlite3.connect(sys.argv[1]); "
+                "print(db.execute('SELECT tenant,paid FROM rooms WHERE id=41').fetchone())",
+                dest+"/ayukost.sqlite3")
+    assert check == "('QA', 4)"
+    print("PASS offline preparation of real backup from upgraded service")
+    run("sudo","bash","deploy/upgrade.sh","--rollback")
+    assert "mqtt-1" not in health() and "simulation" in health()
+    assert sql("SELECT count(*) FROM users") == "[(2,)]"
+    print("PASS rollback + retained data")
+    run("sudo","systemctl","disable","--now","ayukost.service")

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#00866a">
+  <title>AyuKost · Manajemen kos</title>
+  <link rel="icon" href="/mark.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/icons.js"></script>
+  <script defer src="/dashboard.js"></script>
+  <script defer src="/devices.js"></script>
+</head>
+<body>
+  <div id="login" hidden>
+    <section class="cover">
+      <div class="brand"><img src="/mark.svg" alt="">AyuKost</div>
+      <div class="headline"><h1>Satu tempat untuk<br>mengelola kos Anda.</h1>
+        <p>Pantau kamar, jadwal sewa, dan status listrik.</p></div>
+      <img class="art" src="/building.svg" alt="">
+      <small>Multitek Indonesia</small>
+    </section>
+    <main class="signin">
+      <form id="loginForm">
+        <div class="brand"><img src="/mark.svg" alt="">AyuKost</div>
+        <h1>Selamat datang</h1>
+        <p>Masuk untuk mengakses dasbor AyuKost.</p>
+        <label>Nama pengguna<input name="username" autocomplete="username" required minlength="3" maxlength="32" placeholder="Nama pengguna"></label>
+        <label>Kata sandi<span class="password"><input name="password" autocomplete="current-password" type="password" required maxlength="128" placeholder="Kata sandi"><button type="button" data-action="eye" aria-label="Tampilkan kata sandi" class="icon"></button></span></label>
+        <div class="error" role="alert"></div>
+        <button class="primary">Masuk <span data-icon="arrow"></span></button>
+        <small><span data-icon="building"></span> AyuKost · Multitek Indonesia</small>
+      </form>
+    </main>
+  </div>
+  <div id="shell" hidden>
+    <button id="scrim" aria-label="Tutup navigasi" data-action="menu"></button>
+    <aside>
+      <div class="brand"><img src="/mark.svg" alt="">AyuKost</div>
+      <nav id="nav" aria-label="Navigasi utama"></nav>
+      <div class="sideFoot">
+        <button data-action="theme"><span data-icon="palette"></span>Tampilan</button>
+        <div class="account">
+          <button data-action="account" id="account"></button>
+          <button data-action="logout" class="icon" title="Keluar" aria-label="Keluar"><span data-icon="logout"></span></button>
+        </div>
+      </div>
+    </aside>
+    <main class="workspace">
+      <header>
+        <button class="icon mobile" data-action="menu" aria-label="Navigasi"><span data-icon="menu"></span></button>
+        <div class="title"><h1 id="pageTitle"></h1><div id="clock"></div></div>
+        <div class="tools">
+          <button class="sim" data-action="simulation"><span data-icon="flask"></span>Simulasi</button>
+          <button class="bell icon" data-action="attention" title="Perlu perhatian" aria-label="Perlu perhatian"><span data-icon="bell"></span></button>
+          <button id="add" aria-label="Tambah penghuni" class="primary" data-action="add"><span data-icon="plus"></span><span>Tambah penghuni</span></button>
+        </div>
+      </header>
+      <div id="content"></div>
+    </main>
+  </div>
+  <dialog id="dialog" aria-labelledby="dialogTitle"></dialog>
+  <div role="status" id="toast" hidden></div>
+  <noscript>Aktifkan JavaScript untuk menggunakan dasbor.</noscript>
+</body>
+</html>

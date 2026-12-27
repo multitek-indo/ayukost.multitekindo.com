@@ -1,0 +1,39 @@
+[Unit]
+Description=AyuKost | manajemen kamar dan MQTT
+After=local-fs.target
+StartLimitIntervalSec=90
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=ayukost
+Group=ayukost
+WorkingDirectory=/opt/ayukost
+Environment=AYUKOST_DATA=/var/lib/ayukost
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/ayukost/.venv/bin/python -m uvicorn app:app --host 127.0.0.1 --port 18960 --workers 1 --no-proxy-headers --no-access-log --limit-concurrency 32 --timeout-keep-alive 5
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+StateDirectory=ayukost
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+CPUQuota=40%
+MemoryHigh=192M
+MemoryMax=256M
+TasksMax=48
+Nice=10
+IOWeight=10
+
+[Install]
+WantedBy=multi-user.target
