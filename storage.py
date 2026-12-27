@@ -161,6 +161,25 @@ def migrate():
             room INTEGER PRIMARY KEY REFERENCES rooms(id), automatic INTEGER DEFAULT 0,
             host TEXT DEFAULT '', port INTEGER DEFAULT 8883, username TEXT DEFAULT '',
             secret BLOB, tls INTEGER DEFAULT 1, revision INTEGER DEFAULT 0)""")
+        # Management data is isolated from billing and MQTT configuration.
+        con.execute("""CREATE TABLE IF NOT EXISTS property_settings (
+            id INTEGER PRIMARY KEY CHECK(id=1), name TEXT NOT NULL)""")
+        con.execute("INSERT OR IGNORE INTO property_settings VALUES(1,'Ayu Kost')")
+        con.execute("""CREATE TABLE IF NOT EXISTS room_locations (
+            room INTEGER PRIMARY KEY REFERENCES rooms(id), label TEXT NOT NULL)""")
+        con.execute("""CREATE TABLE IF NOT EXISTS occupant_profiles (
+            room INTEGER PRIMARY KEY REFERENCES rooms(id),
+            tenant TEXT NOT NULL, start TEXT NOT NULL,
+            phone TEXT NOT NULL, address TEXT NOT NULL,
+            family_name TEXT NOT NULL, family_phone TEXT NOT NULL,
+            ktp_encrypted BLOB, ktp_type TEXT)""")
+        con.execute("""CREATE TABLE IF NOT EXISTS cashflow (
+            id INTEGER PRIMARY KEY, day TEXT NOT NULL,
+            direction TEXT NOT NULL CHECK(direction IN ('income','expense')),
+            amount INTEGER NOT NULL CHECK(amount > 0),
+            category TEXT NOT NULL, description TEXT NOT NULL,
+            actor TEXT NOT NULL, created_at INTEGER NOT NULL)""")
+        con.execute("CREATE INDEX IF NOT EXISTS cashflow_day ON cashflow(day,id)")
         con.execute("INSERT OR IGNORE INTO devices(room) SELECT id FROM rooms")
         if con.execute("SELECT count(*) FROM devices").fetchone()[0] != ROOM_COUNT:
             raise RuntimeError("Jumlah perangkat tidak sesuai dengan kamar")
