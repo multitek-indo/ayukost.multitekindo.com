@@ -34,9 +34,12 @@ def exercise(browser, url, password, temporary):
     page.fill("[name=password]", password)
     page.click("#loginForm .primary")
     expect(page.locator(".cell.empty")).to_have_count(60)
+    expect(page.locator(".cell.empty svg")).to_have_count(60)
     click("simulation")
     click("loadSamples")
     expect(page.locator(".cell.active")).to_have_count(44)
+    for state in ("active", "grace", "off", "empty"):
+        assert page.locator(f".cell.{state} svg").count() == page.locator(f".cell.{state}").count()
     expect(page.locator("#toast")).to_be_hidden(timeout=6000)
     shot("ringkasan")
     page.click('.cell[data-id="8"]')

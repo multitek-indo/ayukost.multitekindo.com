@@ -709,9 +709,9 @@ def upload_ktp(number: int, data: KtpUpload, req: Request):
         raise HTTPException(400, "Encoding foto tidak valid.")
     if len(raw) > 2097152:
         raise HTTPException(413, "Maksimum foto 2 MiB.")
-    if raw.startswith(b"\\xff\\xd8\\xff") and raw.endswith(b"\\xff\\xd9"):
+    if raw.startswith(b"\xff\xd8\xff") and raw.endswith(b"\xff\xd9"):
         mime = "image/jpeg"
-    elif raw.startswith(b"\\x89PNG\\r\\n\\x1a\\n") and raw.endswith(b"IEND\\xaeB`\\x82"):
+    elif raw.startswith(b"\x89PNG\r\n\x1a\n") and raw.endswith(b"IEND\xaeB`\x82"):
         mime = "image/png"
     else:
         raise HTTPException(400, "Gunakan foto JPEG atau PNG.")

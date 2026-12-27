@@ -334,7 +334,7 @@ function pair(key, val) {
   return `<div><dt>${key}</dt><dd>${val}</dd></div>`;
 }
 function roomDetail(r) {
-  if (!r.start) return occupantForm(r);
+  if (!r.start) return leaseForm(r);
   modal(label(r), `<div class="resident"><span class="avatar">${esc(r.tenant[0].toUpperCase())}</span>
     <span><strong>${esc(r.tenant)}</strong><small>${r.va} VA · Target ${r.on?'menyala':'mati'}</small></span>${badge(r)}</div>
     <dl>${r.device?pair('Mode',r.device.automatic?'Otomatis':'Pantau')+pair('Balasan perangkat',r.device.online?kindName(r.device)+' · '+powerLabel(r.device.reported):'Belum terkonfirmasi'):''}${pair('Tanggal masuk',fmt(r.start,true))}${pair('Jatuh tempo',fmt(r.due,true))}
@@ -354,6 +354,7 @@ function leaseForm(r) {
     `<option value="${x.id}" ${selected(r?.id===x.id)}>Kamar ${num(x.id)}</option>`).join('');
   modal(editing?'Ubah sewa · '+label(r):'Tambah penghuni',`
     <form id="leaseForm">
+    ${!editing && r ? `<button type="button" class="secondary wide" ${action('occupant',r.id)}>Registrasi lengkap &amp; foto KTP</button>` : ''}
     ${r?.sample?'<p class="preview">Kamar contoh. Akhiri sewa contoh sebelum mendaftarkan penghuni asli.</p>':''}
     <div class="pair"><label>Nama penghuni<input name="tenant" placeholder="Nama lengkap" maxlength="64" required autofocus value="${esc(r?.tenant)}"></label>
     <label>Kamar<select name="room" ${editing?'disabled':''}>${choices}</select></label></div>
