@@ -5,17 +5,28 @@
 Sumber rilis adalah `main`. Gunakan Python 3.11 atau lebih baru. Jangan jalankan installer baru pada VPS yang sudah berisi data. Lakukan pembaruan dari terminal interaktif sebagai root.
 
 ```bash
-cd /opt/ayukost-src &&
-test -z "$(git status --porcelain)" &&
-git fetch origin refs/heads/main:refs/remotes/origin/main &&
-git merge-base --is-ancestor HEAD origin/main &&
-git switch main &&
-git merge --ff-only origin/main &&
-test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" &&
-bash deploy/upgrade.sh
+(
+  set -euo pipefail
+  cd /opt/ayukost-src
+  test -z "$(git status --porcelain)" || { echo 'Checkout belum bersih. Hentikan upgrade.'; exit 1; }
+  git fetch origin refs/heads/main:refs/remotes/origin/main
+  git merge-base --is-ancestor HEAD refs/remotes/origin/main || { echo 'Riwayat lokal perlu diperiksa.'; exit 1; }
+  if git show-ref --verify --quiet refs/heads/main; then
+    git merge-base --is-ancestor refs/heads/main refs/remotes/origin/main
+    git switch main
+  else
+    git switch --no-track -c main refs/remotes/origin/main
+  fi
+  git merge --ff-only refs/remotes/origin/main
+  test "$(git rev-parse HEAD)" = "$(git rev-parse refs/remotes/origin/main)"
+  git log -1 --format='%H %s'
+  bash deploy/upgrade.sh
+)
 ```
 
-Jika `git switch main` gagal karena checkout hanya memiliki satu cabang lokal, gunakan `git switch --track -c main origin/main` setelah memverifikasi riwayat. Jika ada perubahan lokal atau riwayat menyimpang, hentikan pembaruan untuk pemeriksaan. Saat konfigurasi reset belum ada, isikan **password sementara untuk reset pengelola** dua kali. Jika sudah ada, pembaruan mempertahankan konfigurasi dan kode reset yang masih berlaku.
+Periksa SHA rilis dari GitHub sebelum memulai. Blok di atas mengambil ref `main` secara eksplisit, termasuk pada salinan lama yang dibuat dengan `--single-branch`. Jika cabang lokal `main` belum tersedia, Git membuatnya tanpa mengubah pengaturan pelacakan. Gunakan blok yang sama pada upgrade berikutnya. Jika ada perubahan lokal atau riwayat menyimpang, hentikan pembaruan untuk pemeriksaan.
+
+Saat konfigurasi reset belum ada, isikan **password sementara untuk reset pengelola** dua kali. Jika sudah ada, pembaruan mempertahankan konfigurasi dan kode reset yang masih berlaku.
 
 Skrip menyiapkan Python secara terpisah, membuat salinan SQLite dan kunci broker, menambahkan tabel/kolom yang diperlukan, menyimpan runtime sebelumnya lalu memulai ulang hanya AyuKost. Konfigurasi tambahan systemd untuk Cloudflare tetap dipakai. Pada kegagalan pemeriksaan HTTP setelah pergantian, skrip mengembalikan runtime dan unit lama. Database dipertahankan karena perubahan skema bersifat aditif. Broker lama belum aktif sampai super admin menyimpan ulang. Pada pembaruan berikutnya, profil yang telah diaktifkan tetap aktif.
 
@@ -88,7 +99,7 @@ Untuk uji satu kamar, set `--first 1 --last 1`. Jangan menjalankan simulator pad
 
 ## ESP32 uji
 
-Target PlatformIO hanya mengompilasi `src/main.cpp` untuk MQTT TCP dengan TLS. Berkas `src/AyuKost V1.0.cpp` merupakan controller WSS terpisah untuk Arduino-ESP32 3.x. Jangan gabungkan dua entry point atau menganggap build bench memvalidasi controller lapangan. Buka folder `firmware` menggunakan PlatformIO. Untuk setiap papan, salin `src/secrets.example.h` ke `src/secrets.h` dan isi ROOM 1–60, Wi-Fi, broker TLS, akun khusus perangkat, serta root CA PEM yang benar. Jangan masukkan file rahasia ke Git. Build, upload dan buka serial monitor 115200 pada komputer yang tersambung ke ESP32.
+Target PlatformIO hanya mengompilasi `src/main.cpp` untuk MQTT TCP dengan TLS. Berkas `src/AyuKost V1.0.cpp` merupakan controller WSS terpisah untuk Arduino-ESP32 3.x. Pada controller WSS terpisah tersebut, `setup()` memanggil `configureRelay()` dan menginisialisasi GPIO 25 sekalipun `BENCH_MODE` aktif. Gunakan hanya target bench `main.cpp` untuk uji tanpa GPIO. Jangan gabungkan dua entry point atau menganggap build bench memvalidasi controller lapangan. Buka folder `firmware` menggunakan PlatformIO. Untuk setiap papan, salin `src/secrets.example.h` ke `src/secrets.h` dan isi ROOM 1–60, Wi-Fi, broker TLS, akun khusus perangkat, serta root CA PEM yang benar. Jangan masukkan file rahasia ke Git. Build, upload dan buka serial monitor 115200 pada komputer yang tersambung ke ESP32.
 
 ```bash
 cd firmware

@@ -20,8 +20,8 @@ sudo apt-get install -y git python3 python3-venv curl iproute2 ca-certificates u
 Gunakan cabang utama `main` untuk instalasi baru. Pilih lokasi checkout berbeda dari direktori instalasi `/opt/ayukost`.
 
 ```bash
-git clone --single-branch --branch main https://github.com/multitek-indo/ayukost.multitekindo.com.git ~/ayukost-src &&
-cd ~/ayukost-src &&
+sudo git clone --branch main https://github.com/multitek-indo/ayukost.multitekindo.com.git /opt/ayukost-src &&
+cd /opt/ayukost-src &&
 bash deploy/install.sh --check &&
 sudo bash deploy/install.sh
 ```
