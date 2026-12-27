@@ -12,8 +12,8 @@ const deviceLabel = d => !d.configured ? 'Belum diatur' : d.warning || (d.online
 const summaryNames = {active:'Online',grace:'Menunggu',off:'Gangguan',empty:'Belum diatur'};
 
 function brokerFields(b) {
-  return `<label>Host atau alamat IP<input required name="host" value="${esc(b.host)}" maxlength="253"
-      placeholder="mqtt.example.com" autocapitalize="off" spellcheck="false"></label>
+  return `<label>Host, IPv4 atau URL WSS<input required name="host" value="${esc(b.host)}" maxlength="300"
+      placeholder="wss://broker.example:443/mqtt" autocapitalize="off" spellcheck="false"></label>
     <div class="pair">
       <label>Port<input required type="number" name="port" min="1" max="65535" value="${b.port}"></label>
       <label class="check"><input name="tls" type="checkbox" ${b.tls?'checked':''}>TLS</label>
@@ -21,16 +21,28 @@ function brokerFields(b) {
     <label>Username MQTT<input name="username" autocomplete="off" maxlength="128" value="${esc(b.username)}" placeholder="Username broker" autocapitalize="off" spellcheck="false"></label>
     <label>Password MQTT<input type="password" name="password" autocomplete="new-password" maxlength="512"
       placeholder="${b.saved?'Tersimpan · kosongkan jika tetap':'Password broker'}"></label>
-    <small>Gunakan TLS untuk broker di luar VPS. Tanpa TLS hanya untuk IP loopback.</small>`;
+    <small>WSS memakai port 443, TLS dan jalur /mqtt. Untuk MQTT TCP dengan TLS, gunakan nama host dan port 8883. Tanpa TLS hanya untuk IP loopback.</small>`;
+}
+function brokerSummary(b) {
+  if (!b.active) return b.host ? 'Broker utama dijeda. Simpan untuk menghubungkan.' : 'Broker utama belum diatur.';
+  const inherited=b.devices.filter(d=>!d.custom);
+  if (!inherited.length) return 'Semua kamar memakai broker khusus.';
+  const count=inherited.filter(d=>d.connected).length;
+  const transport=b.tls && b.port===443?'WSS /mqtt':b.tls?'MQTT TLS':'MQTT lokal';
+  const warning=inherited.find(d=>!d.connected && d.warning)?.warning;
+  const status=count ? 'Terhubung untuk '+count+' dari '+inherited.length+' kamar.' : warning ? '' : 'Menghubungkan…';
+  return [transport+' · '+b.host+':'+b.port, status, warning].filter(Boolean).join(' ');
 }
 function mqttPage(b) {
   mqttData=b;
   deviceFilter='';
-  return `<section class="metrics mqttMetrics" id="mqttMetrics">${deviceMetrics()}</section>
+  return `${b.monitor_only?'<div class="notice">Pra-produksi · Hanya pantau dan uji balasan. Perintah ON/OFF dinonaktifkan di server.</div>':''}
+    <section class="metrics mqttMetrics" id="mqttMetrics">${deviceMetrics()}</section>
     <div class="deviceLayout">
       <section class="panel">
         <div class="panelTitle"><h2>Broker utama</h2>${icon('wifi',22)}</div>
         <p>Satu profil untuk semua kamar yang tidak memakai profil khusus.</p>
+        <div id="brokerSummary" role="status">${esc(brokerSummary(b))}</div>
         <form id="brokerForm">${brokerFields(b)}
           <div class="error" role="alert"></div>
           <button class="primary wide">${icon('wifi',17)}Simpan & hubungkan</button>
@@ -86,7 +98,7 @@ function deviceStatus(d) {
     ${d.online && d.kind!=='esp32'?'<p>Perangkat uji hanya dapat dipantau. Mode otomatis memerlukan ESP32 fisik.</p>':''}
     <div class="actions"><button class="secondary" ${action('probe',d.room)} ${d.connected?'':'disabled'}>Uji balasan</button>
     <button class="${d.automatic?'dangerText':'primary'}" ${action('modeConfirm',d.room)}
-      ${!d.automatic&&(!d.online||d.kind!=='esp32'||d.sample)?'disabled':''}>${d.automatic?'Hentikan otomatis':'Aktifkan otomatis'}</button></div>`;
+      ${!d.automatic&&(mqttData.monitor_only||!d.online||d.kind!=='esp32'||d.sample)?'disabled':''}>${d.automatic?'Hentikan otomatis':'Aktifkan otomatis'}</button></div>`;
 }
 function deviceDialog(d) {
   modal(`Kamar ${num(d.room)} · MQTT`,`<div id="deviceStatus" data-number="${d.room}">${deviceStatus(d)}</div>
@@ -113,6 +125,7 @@ async function pollDevices() {
     if (dialog.open && !$('#deviceStatus')) return;
     mqttData=result;
     $('#mqttMetrics').innerHTML=deviceMetrics();
+    $('#brokerSummary').textContent=brokerSummary(result);
     host.innerHTML=deviceCells();
     $('#deviceSync').textContent='Diperbarui setiap 5 detik';
     const detail=$('#deviceStatus');
@@ -120,12 +133,18 @@ async function pollDevices() {
       const unit=currentDevice(detail.dataset.number);
       detail.innerHTML=deviceStatus(unit);
       const probe=$('#probeResult');
-      if (probe?.dataset.since && unit.seen > Number(probe.dataset.since)) {
-        probe.textContent='Balasan baru diterima · '+messageTime(unit.seen);
-        delete probe.dataset.since;
+      if (probe?.dataset.token) {
+        if (unit.completed_probe===probe.dataset.token) {
+          probe.textContent=unit.probe_ok ? 'Balasan uji diterima · '+messageTime(unit.seen) : 'Uji gagal. Tidak ada balasan yang sesuai.';
+          delete probe.dataset.token;
+        } else if (!unit.connected || Date.now()>Number(probe.dataset.deadline)) {
+          probe.textContent='Balasan uji belum terkonfirmasi. Periksa koneksi lalu ulangi.';
+          delete probe.dataset.token;
+        }
       }
     }
   } catch {
+    if ($('#brokerSummary')) $('#brokerSummary').textContent='Status broker belum dapat diperbarui.';
     if ($('#deviceSync')) $('#deviceSync').textContent='Koneksi dasbor terputus. Status terakhir mungkin kedaluwarsa.';
   } finally { loadingDevices=false; }
 }

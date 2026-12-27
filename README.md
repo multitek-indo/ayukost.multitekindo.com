@@ -2,6 +2,8 @@
 
 Dasbor 60 kamar × 900 VA, satu ESP32 per kamar. MQTT dua arah mendukung profil utama dan profil per kamar. Target mengikuti kalender WIB. Laporan perangkat dan target ditampilkan terpisah. Daya 900 VA adalah kapasitas nominal.
 
+**[Pra-produksi MQTT 1.2.2 di LAB](docs/MQTT.md#pra-produksi-di-vps-lab)** · [Hasil QA](https://github.com/multitek-indo/ayukost.multitekindo.com/actions/workflows/qa.yml)
+
 **[Instalasi VPS produksi dan migrasi dari LAB](docs/VPS-PRODUKSI.md)** · [Catatan versi 1.2.1](docs/MANAGEMENT-V1.2.md)
 
 **Sudah terpasang di VPS?** Gunakan [panduan pembaruan, MQTT, simulator ESP32 dan reset password](docs/MQTT.md). Jangan menjalankan installer awal lagi.
@@ -39,7 +41,7 @@ curl -fsS --noproxy '*' http://127.0.0.1:18960/api/health
 sudo journalctl -u ayukost.service -n 30 --no-pager
 ```
 
-Hasil yang diharapkan adalah `active`, listener `127.0.0.1:18960`, dan `{"service":"ayukost","mode":"simulation","release":"mqtt-1","version":"1.2.1"}`.
+Hasil yang diharapkan adalah `active`, listener `127.0.0.1:18960`, dan `{"service":"ayukost","mode":"simulation","release":"mqtt-1","version":"1.2.2","monitor_only":false}`.
 
 **Akses dari laptop**
 

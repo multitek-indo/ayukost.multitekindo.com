@@ -76,9 +76,9 @@ async def exercise(port, password, admin):
             print("PASS rejected credentials on independent profile 60")
             call("PUT", "mqtt/60", profile)
             await wait_for(lambda u: u[-1]["online"] and u[-1]["custom"] and u[0]["online"])
-            old_seen = int(time.time())
-            call("POST", "mqtt/60/test", {})
-            await wait_for(lambda u: u[-1]["seen"] >= old_seen and u[-1]["online"])
+            probe = call("POST", "mqtt/60/test", {})["probe"]
+            await wait_for(lambda u: u[-1]["completed_probe"] == probe and u[-1]["probe_ok"])
+            print("PASS manual probe matched its own ping")
             start = today().isoformat()
             call("PUT", "rooms/60", dict(tenant="QA", start=start, grace=0, paid=0, version=0))
             mode = dict(automatic=True, version=1, target=False)

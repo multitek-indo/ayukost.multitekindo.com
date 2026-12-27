@@ -7,6 +7,9 @@ APP=/opt/ayukost
 DATA=/var/lib/ayukost
 UNIT=/etc/systemd/system/ayukost.service
 BACK=/var/backups/ayukost
+GUARD="$UNIT.d/90-ayukost-monitor-only.conf"
+guard_text=$'[Service]\nEnvironment=AYUKOST_MONITOR_ONLY=1'
+preproduction=0
 fail() { printf 'Batal. %s\n' "$*" >&2; exit 1; }
 [[ $EUID == 0 ]] || fail 'Jalankan sebagai root.'
 [[ -f "$UNIT" && -f "$DATA/ayukost.sqlite3" && -f "$DATA/broker.key" ]] || fail 'Instalasi awal tidak ditemukan.'
@@ -30,6 +33,9 @@ restore() {
     if [[ -e "$APP" || -L "$APP" ]]; then mv -T "$APP" "$dir/replaced"; fi
     mv -T "$dir/runtime" "$APP"
     install -m 0644 "$dir/unit" "$UNIT"
+    if [[ -f "$dir/guard-created" && -f "$GUARD" && $(cat "$GUARD") == "$guard_text" ]]; then
+        rm -- "$GUARD"
+    fi
     systemctl daemon-reload
     systemctl start ayukost.service
     health '"service":"ayukost"' || fail 'Periksa journalctl -u ayukost.service -n 50'
@@ -40,12 +46,32 @@ if [[ ${1:-} == --rollback ]]; then
     restore "$(cat "$BACK/last-runtime")"
     exit
 fi
+if [[ ${1:-} == --preproduction ]]; then
+    shift
+    preproduction=1
+fi
+if [[ -e "$GUARD" || -L "$GUARD" ]]; then
+    [[ ! -L "$GUARD" && -f "$GUARD" && $(cat "$GUARD") == "$guard_text" ]] ||
+        fail 'Periksa konfigurasi mode pantau di systemd.'
+    preproduction=1
+fi
 [[ $# == 0 && -t 0 ]] || fail 'Gunakan terminal interaktif untuk pembaruan.'
 [[ -f "$APP/app.py" && -x "$APP/.venv/bin/python" ]] || fail 'Runtime lama tidak lengkap.'
 systemctl is-active --quiet ayukost.service || fail 'Pastikan layanan lama berjalan.'
 [[ $(realpath .) != "$(realpath "$APP")" ]] || fail 'Jalankan dari checkout Git.'
 python3 -c 'import sys, ensurepip, sqlite3, hashlib; assert sys.version_info >= (3,11) and hasattr(hashlib,"scrypt")' ||
     fail 'Perlu Python >= 3.11, python3-venv, sqlite3 dan scrypt.'
+check_monitor() {
+    [[ $preproduction == 1 ]] || return 0
+    runuser -u ayukost -- python3 -I - <<'PYCODE'
+import sqlite3
+with sqlite3.connect("file:/var/lib/ayukost/ayukost.sqlite3?mode=ro", uri=True) as con:
+    if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='devices'").fetchone():
+        if con.execute("SELECT 1 FROM devices WHERE automatic=1").fetchone():
+            raise SystemExit("Ada kamar otomatis. Tinjau dan hentikan otomatisasi secara terencana dahulu.")
+PYCODE
+}
+check_monitor
 release=$(mktemp -d /opt/ayukost-release.XXXXXXXX)
 backup=$(mktemp -d /opt/ayukost-backup.XXXXXXXX)
 switched=0
@@ -86,15 +112,24 @@ bash deploy/backup.sh
 )
 systemctl stop ayukost.service
 stopped=1
+check_monitor
 mv -T "$APP" "$backup/runtime"
 switched=1
 ln -s "$release" "$APP"
 install -m 0644 deploy/ayukost.service "$UNIT"
+if [[ $preproduction == 1 && ! -e "$GUARD" ]]; then
+    mkdir -p "$UNIT.d"
+    touch "$backup/guard-created"
+    printf '%s\n' "$guard_text" > "$GUARD"
+fi
 systemctl daemon-reload
 systemctl start ayukost.service
-health '"version":"1.2.1"' || fail 'Pemeriksaan HTTP gagal.'
+health '"version":"1.2.2"' || fail 'Pemeriksaan HTTP gagal.'
+if [[ $preproduction == 1 ]]; then
+    health '"monitor_only":true' || fail 'Pengunci pra-produksi tidak aktif.'
+fi
 printf '%s\n' "$backup" > "$BACK/last-runtime.new"
 mv -T "$BACK/last-runtime.new" "$BACK/last-runtime"
-echo 'AyuKost 1.2.1 aktif. Drop-in systemd termasuk Cloudflare dipertahankan.'
+echo 'AyuKost 1.2.2 aktif. Drop-in systemd termasuk Cloudflare dipertahankan.'
 curl -fsS --noproxy '*' http://127.0.0.1:18960/api/health
 echo

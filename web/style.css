@@ -400,6 +400,7 @@ dd{font-weight:600;text-align:right}
 .mqttMetrics .metric:hover{transform:none;box-shadow:var(--shade)}
 .mqttMetrics .metric:not(.mainMetric) .metricTitle{max-width:calc(100% - 40px)}
 .deviceLayout p,.deviceLayout .preview p{font-size:13px}
+#brokerSummary{padding:10px 12px;border-radius:9px;background:var(--bg);font-size:13px;overflow-wrap:anywhere}
 .deviceLayout label{margin-top:14px}
 .deviceLayout .check,.topics{margin-top:32px}
 .deviceMap .cell{height:clamp(48px,4.5vw,76px);position:relative;border-style:solid}

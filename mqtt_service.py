@@ -2,8 +2,12 @@
 import asyncio
 import json
 import logging
+import os
+import re
 import secrets
+import socket
 import ssl
+import threading
 import time
 from dataclasses import dataclass, field
 
@@ -16,6 +20,53 @@ TIMEOUT = 12
 
 MQTT_WSS_PORT = 443
 MQTT_WS_PATH = "/mqtt"
+MONITOR_ONLY = os.environ.get("AYUKOST_MONITOR_ONLY") == "1"
+
+
+def broker_host(value, port, tls):
+    """Persist a hostname only. Never guess a new destination for a saved secret."""
+    value = value.strip(" ")
+    if value[:6].lower() == "wss://":
+        match = re.fullmatch(r"[Ww][Ss][Ss]://([a-zA-Z0-9.-]+)(?::443)?(?:/mqtt|/)?", value)
+        if not match or port != 443 or not tls:
+            raise ValueError("WSS memerlukan TLS, port 443 dan jalur /mqtt. Contoh wss://broker.example:443/mqtt")
+        value = match[1]
+    if len(value) > 253 or not all(
+            re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", label)
+            for label in value.split(".")):
+        raise ValueError("Isi nama host atau IPv4 tanpa port, atau URL wss://broker.example:443/mqtt. Gunakan kolom terpisah untuk akun.")
+    return value.lower()
+
+
+def connection_error(exc):
+    """Map library exceptions to safe, actionable messages without raw connection data."""
+    from aiomqtt.exceptions import MqttConnectError
+    from cryptography.fernet import InvalidToken
+    from paho.mqtt.client import WebsocketConnectionError
+
+    if isinstance(exc, MqttConnectError):
+        code = getattr(exc.rc, "value", exc.rc)
+        if code in (4, 5, 134, 135):
+            return "Login MQTT ditolak. Periksa akun dan izin koneksi di broker."
+        return "Broker menolak koneksi MQTT. Periksa protokol dan konfigurasi listener."
+    if isinstance(exc, InvalidToken):
+        return "Kredensial tidak dapat dibuka. Periksa kunci pada VPS."
+    if isinstance(exc, PermissionError):
+        return "Izin berlangganan ditolak. Periksa ACL topik state."
+    for cause in (exc, exc.__cause__, exc.__context__):
+        if isinstance(cause, socket.gaierror):
+            return "Nama host broker tidak dapat diresolusi. Periksa DNS."
+        if isinstance(cause, ssl.SSLCertVerificationError):
+            return "Sertifikat TLS tidak valid. Periksa hostname, CA dan jam VPS."
+        if isinstance(cause, ssl.SSLError):
+            return "Negosiasi TLS gagal. Periksa port dan sertifikat broker."
+        if isinstance(cause, WebsocketConnectionError):
+            return "Handshake WSS gagal. Periksa rute /mqtt dan proxy WebSocket."
+        if isinstance(cause, ConnectionRefusedError):
+            return "Koneksi ditolak. Periksa port dan listener broker."
+        if isinstance(cause, TimeoutError):
+            return "Broker tidak merespons dalam batas waktu."
+    return "Koneksi MQTT terputus. Periksa jaringan dan pengaturan broker."
 
 
 def mqtt_connection_options(unit):
@@ -57,7 +108,7 @@ def read_config(con):
         units.append(dict(room=r["room"], key=key, host=profile["host"], port=profile["port"],
                           username=profile["username"], tls=bool(profile["tls"]),
                           saved=bool(profile["secret"]), custom=bool(r["host"]),
-                          sample=bool(r["sample"]), automatic=bool(r["automatic"]),
+                          sample=bool(r["sample"]), automatic=bool(r["automatic"]) and not MONITOR_ONLY,
                           target=details(row, day)["on"], version=r["version"],
                           device=device_id(r["room"]), cmd=topic(r["room"], "cmd"),
                           state=topic(r["room"], "state"), secret=profile["secret"]))
@@ -87,6 +138,23 @@ class Device:
     retry: float = 0
     ack: int = 0
     connected: bool = False
+    queued_probe: str = ""
+    pending_probe: str = ""
+    completed_probe: str = ""
+    probe_ok: bool = False
+    probe_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def request_probe(self):
+        with self.probe_lock:
+            if not self.queued_probe:
+                self.queued_probe = secrets.token_hex(8)
+            return self.queued_probe
+
+    def finish_probe(self, ok):
+        if self.pending_probe:
+            self.probe_ok = ok
+            self.completed_probe = self.pending_probe
+            self.pending_probe = ""
 
     def live(self):
         return self.connected and self.last_rx > 0 and time.monotonic() - self.last_rx < INTERVAL + TIMEOUT
@@ -97,6 +165,9 @@ class Device:
                     op="ping" if target is None else "set", ts=now, expires=now + TIMEOUT * 1000)
         if target is not None:
             body["on"] = target
+        else:
+            with self.probe_lock:
+                self.pending_probe, self.queued_probe = self.queued_probe, ""
         self.pending = body
         self.due = time.monotonic() + TIMEOUT
         return json.dumps(body, separators=(",", ":"))
@@ -116,11 +187,14 @@ class Device:
                 and msg.get("kind") in ("esp32", "bench", "sim")
                 and type(msg.get("on")) is bool):
             return False
+        if p["op"] == "set" and msg["kind"] != "esp32":
+            return False
         self.pending = {}
         self.reported, self.kind = msg["on"], msg["kind"]
         self.seen, self.last_rx = int(time.time()), time.monotonic()
         self.due = self.last_rx + INTERVAL
         self.warning = ""
+        self.finish_probe(True)
         if p["op"] == "set":
             if self.reported != p["on"]:
                 self.warning = "Laporan perangkat berbeda dari target"
@@ -168,7 +242,10 @@ class Channel:
                 )
                 async with client:
                     codes = await client.subscribe([(u["state"], 1) for u in self.units.values()])
-                    if not codes or any(getattr(c, "value", c) >= 128 for c in codes):
+                    if not codes or len(codes) != len(self.devices):
+                        raise ConnectionError("Incomplete SUBACK")
+                    allowed = [getattr(code, "value", code) in (0, 1) for code in codes]
+                    if not any(allowed):
                         raise PermissionError("subscribe")
                     logger.info(
                         "MQTT connected profile=%d rooms=%d",
@@ -176,8 +253,9 @@ class Channel:
                     )
                     self.error = ""
                     delay = 2
-                    for d in self.devices.values():
-                        d.connected = True
+                    for d, granted in zip(self.devices.values(), allowed):
+                        d.connected = granted
+                        d.warning = "" if granted else "ACL menolak langganan topik state kamar ini."
                         d.due = 0
                         d.pending = {}
                         d.last_rx = 0
@@ -199,13 +277,13 @@ class Channel:
                         await asyncio.gather(receiver, return_exceptions=True)
             except Exception as exc:
                 # Do not expose broker messages, credentials, or raw network exceptions.
-                self.error = ("Izin berlangganan ditolak" if isinstance(exc, PermissionError)
-                              else "Gagal terhubung. Periksa alamat, TLS, akun dan ACL.")
+                self.error = connection_error(exc)
                 logger.warning("MQTT profil %d terputus (%s), ulang %d s",
                                next(iter(self.units.values()))["key"][0], type(exc).__name__, delay)
             finally:
                 for d in self.devices.values():
                     d.connected = False
+                    d.finish_probe(False)
                     d.pending = {}
             await asyncio.sleep(delay)
             delay = min(delay * 2, 60)
@@ -227,24 +305,26 @@ class Channel:
 
     async def send_one(self, client, n):
         d, u = self.devices[n], self.units[n]
+        if not d.connected:
+            return
         now = time.monotonic()
         if d.pending:
             if now < d.due:
                 return
             missed = d.pending["op"]
+            d.finish_probe(False)
             d.pending = {}
             d.last_rx = 0
             d.warning = "Tidak ada balasan ESP32"
             d.due = now + INTERVAL - TIMEOUT
             if missed == "set":
                 await safe_record(n, "Batas waktu ACK terlewati. Periksa perangkat.")
-        automatic = u["automatic"] and not u["sample"] and d.kind == "esp32"
+        automatic = not MONITOR_ONLY and u["automatic"] and not u["sample"] and d.kind == "esp32"
         if automatic and d.live() and d.reported != u["target"] and now >= d.retry:
-            if not await asyncio.to_thread(still_current, u) or not d.connected:
+            if not await asyncio.to_thread(still_current, u) or not d.live() or self.units[n] != u:
                 return
             payload = d.packet(u["target"])
-        elif now >= d.due or n in self.bridge.probes:
-            self.bridge.probes.discard(n)
+        elif now >= d.due or d.queued_probe:
             payload = d.packet()
         else:
             return
@@ -254,8 +334,12 @@ class Channel:
 class Bridge:
     def __init__(self):
         self.channels = {}
-        self.probes = set()
         self.tls = None
+
+    def probe(self, unit):
+        channel = self.channels.get(unit["key"])
+        device = channel.devices.get(unit["room"]) if channel else None
+        return device.request_probe() if device and device.connected else None
 
     async def run(self):
         try:
@@ -296,6 +380,7 @@ class Bridge:
                     online=online, reported=d.reported if online else None,
                     kind=d.kind if online else "", seen=d.seen if d else 0,
                     ack=d.ack if d else 0, pending=d.pending.get("op") if d else None,
+                    completed_probe=d.completed_probe if d else "", probe_ok=d.probe_ok if d else False,
                     warning=(channel.error or (d.warning if d else "")) if channel else "")
 
     def public_unit(self, u):

@@ -2,7 +2,7 @@
 /*
  * MULTITEK INDONESIA
  * AyuKost ESP32 Controller
- * Version: 1.0.0
+ * Version: 1.0.1
  *
  * Target:
  * ESP32 Classic
@@ -39,7 +39,11 @@
 // 1. DEVICE CONFIGURATION
 // ==================================================
 
-constexpr int ROOM = 1;
+#if __has_include("ayukost_config.h")
+#include "ayukost_config.h"
+#else
+#include "ayukost_config.example.h"
+#endif
 
 constexpr int RELAY = 25;
 
@@ -55,19 +59,7 @@ constexpr bool BENCH_MODE = true;
 // false = mulai dari OFF.
 constexpr bool RESTORE_LAST_STATE = true;
 
-constexpr char URI[] =
-    "wss://mqttweb.multitekindo.com:443/mqtt";
-
-constexpr char USER[] =
-    "ayukost-esp-01";
-
-constexpr char PASSWORD[] =
-    "GANTI_PASSWORD_MQTT";
-
-constexpr char AP_PASSWORD[] =
-    "GANTI_PASSWORD_AP";
-
-constexpr char VERSION[] = "1.0.0";
+constexpr char VERSION[] = "1.0.1";
 
 static_assert(
     ROOM >= 1 && ROOM <= 60,
@@ -103,6 +95,8 @@ static Preferences storage;
 static bool storageReady = false;
 
 static std::atomic<bool> mqttConnected{false};
+// Accessed only by the serialized ESP-MQTT event callback.
+static int subscriptionId = -1;
 static std::atomic<bool> relayState{false};
 
 static int64_t newestSet = 0;
@@ -535,7 +529,7 @@ static void onData(esp_mqtt_event_handle_t event) {
 
     // Simpan perintah sebelum mengubah output.
     // Jika NVS gagal, pertahankan output sebelumnya.
-    if (!saveState(requestedState, created)) {
+    if (!BENCH_MODE && !saveState(requestedState, created)) {
 
         Serial.println("[NVS] Write failed");
 
@@ -582,10 +576,8 @@ static void mqttEvent(
 
             mqttConnected.store(false);
 
-            if (esp_mqtt_client_subscribe(
-                    event->client,
-                    commandTopic,
-                    1) < 0) {
+            subscriptionId = esp_mqtt_client_subscribe(event->client, commandTopic, 1);
+            if (subscriptionId < 0) {
 
                 Serial.println("[MQTT] Subscribe failed");
 
@@ -596,7 +588,15 @@ static void mqttEvent(
 
         case MQTT_EVENT_SUBSCRIBED:
 
-            // Tunggu SUBACK sebelum menerima perintah.
+            // One topic at QoS 1. Accept only the matching successful SUBACK.
+            if (event->msg_id != subscriptionId || subscriptionId < 0) break;
+            subscriptionId = -1;
+            if (!event->data || event->data_len != 1 ||
+                static_cast<uint8_t>(event->data[0]) > 1) {
+                mqttConnected.store(false);
+                Serial.println("[MQTT] Command topic rejected. Check ACL.");
+                break;
+            }
             mqttConnected.store(true);
 
             Serial.println("[MQTT] Subscription ready");
@@ -610,6 +610,7 @@ static void mqttEvent(
 
         case MQTT_EVENT_DISCONNECTED:
 
+            subscriptionId = -1;
             mqttConnected.store(false);
 
             Serial.println("[MQTT] Disconnected");
@@ -806,13 +807,14 @@ static void networkTask(void*) {
 
 void setup() {
 
-    configureRelay();
+    // Bench is RAM-only. Never drive the pin or touch the field NVS record.
+    if (!BENCH_MODE) configureRelay();
 
     Serial.begin(115200);
 
     configureIdentity();
 
-    restoreState();
+    if (!BENCH_MODE) restoreState();
 
     Serial.println();
     Serial.println("==============================");

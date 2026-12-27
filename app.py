@@ -21,9 +21,10 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 import samples
+import mqtt_service
 from mqtt_service import Bridge, read_config
 from storage import migrate
 from billing import details, today
@@ -33,7 +34,7 @@ COOKIE = "ayukost_session"
 LIFETIME = 8 * 3600
 SECURE = os.getenv("AYUKOST_HTTPS") == "1"
 HOSTS = {h.strip().lower() for h in os.getenv("AYUKOST_HOSTS", "127.0.0.1,localhost").split(",") if h.strip()}
-VERSION = "1.2.1"
+VERSION = "1.2.2"
 WEB = Path(__file__).parent / "web"
 logger = logging.getLogger("uvicorn.error")
 
@@ -144,6 +145,8 @@ async def security(req: Request, call_next):
 @app.exception_handler(RequestValidationError)
 async def invalid(req, exc):
     # Never echo validation inputs such as a broker password.
+    if req.url.path == "/api/mqtt" or req.url.path.startswith("/api/mqtt/"):
+        return error(422, "Periksa host MQTT, port 1–65535, TLS, akun dan format data perangkat.")
     return error(422, "Periksa isian, rentang tanggal, dan panjang kata sandi.")
 
 
@@ -193,11 +196,19 @@ class Access(Payload):
 
 
 class Broker(Payload):
-    host: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$")
+    host: str = Field(min_length=1, max_length=300)
     port: int = Field(ge=1, le=65535, strict=True)
     username: str = Field(max_length=128)
     password: str = Field(max_length=512)
-    tls: bool
+    tls: bool = Field(strict=True)
+
+    @model_validator(mode="after")
+    def normalize_broker(self):
+        try:
+            self.host = mqtt_service.broker_host(self.host, self.port, self.tls)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        return self
 
 
 def me(user):
@@ -244,11 +255,12 @@ def health():
         if con.execute("SELECT count(*) FROM rooms").fetchone()[0] != 60:
             raise HTTPException(503, "Periksa database.")
         mode = service_mode(con)
-    return {"service": "ayukost", "mode": mode, "release": "mqtt-1", "version": VERSION}
+    return {"service": "ayukost", "mode": mode, "release": "mqtt-1", "version": VERSION,
+            "monitor_only": mqtt_service.MONITOR_ONLY}
 
 
 def service_mode(con):
-    if con.execute("SELECT 1 FROM devices WHERE automatic=1").fetchone():
+    if not mqtt_service.MONITOR_ONLY and con.execute("SELECT 1 FROM devices WHERE automatic=1").fetchone():
         return "auto"
     if con.execute("SELECT 1 FROM broker WHERE active=1 UNION SELECT 1 FROM devices WHERE host!=''").fetchone():
         return "monitor"
@@ -500,6 +512,7 @@ def broker(req: Request):
     with authorized(req, admin=True) as (con, _):
         main, units = read_config(con)
         return dict(host=main["host"], port=main["port"], username=main["username"],
+                    monitor_only=mqtt_service.MONITOR_ONLY,
                     tls=bool(main["tls"]), saved=bool(main["secret"]), active=bool(main["active"]),
                     devices=[req.app.state.bridge.public_unit(u) for u in units])
 
@@ -516,8 +529,8 @@ def broker_secret(data, current):
         raise HTTPException(400, "Isi username untuk autentikasi MQTT.")
     if data.password:
         return cipher().encrypt(data.password.encode())
-    if current["secret"] and not all(current[k] == getattr(data, k)
-                                     for k in ("host", "port", "username", "tls")):
+    if current["secret"] and (current["host"].lower() != data.host or not all(
+            current[k] == getattr(data, k) for k in ("port", "username", "tls"))):
         raise HTTPException(400, "Masukkan ulang password saat mengubah tujuan atau hapus konfigurasi.")
     return current["secret"]
 
@@ -577,10 +590,10 @@ def probe(number: int, req: Request):
     with authorized(req, admin=True) as (con, _):
         get_device(con, number)
         unit = read_config(con)[1][number - 1]
-        if not req.app.state.bridge.status(unit)["connected"]:
+        token = req.app.state.bridge.probe(unit)
+        if not token:
             raise HTTPException(409, "Broker belum terhubung. Tunggu atau periksa konfigurasi.")
-        req.app.state.bridge.probes.add(number)
-    return {"queued": True}
+    return {"queued": True, "probe": token}
 
 
 @app.put("/api/mqtt/{number}/mode")
@@ -589,6 +602,8 @@ def automation(number: int, data: Automation, req: Request):
         get_device(con, number)
         u = read_config(con)[1][number - 1]
         if data.automatic:
+            if mqtt_service.MONITOR_ONLY:
+                raise HTTPException(409, "Pra-produksi hanya mengizinkan mode pantau.")
             status = req.app.state.bridge.status(u)
             if u["sample"] or not status["online"] or status["kind"] != "esp32":
                 raise HTTPException(

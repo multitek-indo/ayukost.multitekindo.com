@@ -1,5 +1,8 @@
 name: AyuKost QA
 on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md']
   pull_request:
     branches: [main, fix/ayukost-backend-v1.1]
 permissions:
@@ -45,9 +48,25 @@ jobs:
       - run: |
           python -m pip install -r requirements.txt httpx==0.28.1
           python tests/mqtt_integration.py
+  mqtt-wss:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: |
+          python -m pip install -r requirements.txt httpx==0.28.1
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends mosquitto
+          sudo systemctl stop mosquitto
+          python tests/mqtt_local.py
   installer:
     # Hosted, disposable runner only. Never connect to a deployment host.
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 6
     steps:
@@ -89,7 +108,7 @@ jobs:
           sudo bash deploy/backup.sh
           sudo systemctl disable --now ayukost.service
   upgrade:
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 7
     steps:
@@ -116,6 +135,4 @@ jobs:
       - run: |
           python -m pip install platformio
           cp firmware/src/secrets.example.h firmware/src/secrets.h
-          # Restrict this disposable build to the bench entry point.
-          printf '\nbuild_src_filter = +<main.cpp>\n' >> firmware/platformio.ini
           pio run --project-dir firmware

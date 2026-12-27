@@ -263,7 +263,9 @@ class API(APIBase):
         import mqtt_service
         d=mqtt_service.Device(1)
         message=json.loads(d.packet(True))
-        reply={**message,"kind":"bench"}
+        for kind in ("bench", "sim"):
+            self.assertFalse(d.accept(json.dumps({**message, "kind":kind})))
+        reply={**message,"kind":"esp32"}
         for update in ({"room":2},{"device":"other"},{"id":"old"},{"on":"false"},{"op":"ping"}):
             self.assertFalse(d.accept(json.dumps({**reply,**update})))
         self.assertFalse(d.accept(json.dumps(reply),True))

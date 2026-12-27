@@ -438,11 +438,15 @@ async function click(button) {
     case 'custom': return deviceSettings(currentDevice(id));
     case 'inherit': return confirmBox('Gunakan broker utama','Hapus kredensial khusus dan kembali ke mode pantau untuk kamar ini?','doInherit',id,'Gunakan broker utama');
     case 'doInherit': await api('mqtt/'+id,'DELETE');return changed('Profil khusus dihapus.');
-    case 'probe':
-      await api('mqtt/'+id+'/test','POST');
-      $('#probeResult').dataset.since=currentDevice(id).seen;
-      $('#probeResult').textContent='Permintaan masuk antrean. Periksa waktu balasan terbaru.';
+    case 'probe': {
+      const result=await api('mqtt/'+id+'/test','POST');
+      const output=$('#probeResult');
+      if (!output) return;
+      output.dataset.token=result.probe;
+      output.dataset.deadline=Date.now()+35000;
+      output.textContent='Uji terkirim ke antrean. Menunggu balasan perangkat.';
       return;
+    }
     case 'modeConfirm': {
       const d=currentDevice(id);
       return confirmBox('Kamar '+num(id),d.automatic?
@@ -591,7 +595,7 @@ async function submit(form) {
     case 'customForm': {
       const path=form.id==='brokerForm'?'mqtt':'mqtt/'+form.dataset.number;
       await api(path,'PUT',{...inputs,host:inputs.host.trim(),port:+inputs.port,tls:!!inputs.tls});
-      return changed('Profil disimpan. Menghubungkan dalam mode pantau.');
+      return changed('Profil disimpan. Periksa status koneksi broker.');
     }
   }
 }
@@ -637,6 +641,11 @@ document.addEventListener('submit',event => {
   event.preventDefault(); run(()=>submit(event.target));
 });
 document.addEventListener('input',event => {
+  if (event.target.name==='host' && /^wss:\/\//i.test(event.target.value.trim())) {
+    const fields=event.target.form.elements;
+    fields.port.value='443';
+    fields.tls.checked=true;
+  }
   if (event.target.closest('#leaseForm')) preview();
   if (event.target.id==='search') {
     query=event.target.value;

@@ -8,7 +8,7 @@ import time
 
 import aiomqtt
 
-from mqtt_service import device_id, mqtt_connection_options, topic
+from mqtt_service import broker_host, device_id, mqtt_connection_options, topic
 
 
 class SimulatedESP:
@@ -24,7 +24,9 @@ class SimulatedESP:
         async with aiomqtt.Client(host, port, username=user, password=password,
                                  identifier=f"ayu-simulator-{n:02d}", tls_context=tls, timeout=12,
                                  **mqtt_connection_options({"tls": tls is not None, "port": port})) as client:
-            await client.subscribe(topic(n, "cmd"), qos=1)
+            codes = await client.subscribe(topic(n, "cmd"), qos=1)
+            if not codes or getattr(codes[0], "value", codes[0]) not in (0, 1):
+                raise PermissionError(f"ACL cmd ditolak untuk kamar {n:02d}")
             self.ready.set()
             async for msg in client.messages:
                 if msg.retain or len(msg.payload) > 1024:
@@ -55,7 +57,19 @@ async def start(args):
     tls = None if args.local_plain else ssl.create_default_context(cafile=args.ca)
     nodes = [SimulatedESP(n) for n in range(args.first, args.last+1)]
     tasks = [asyncio.create_task(node.run(args.host, args.port, args.user, password, tls)) for node in nodes]
-    await asyncio.wait_for(asyncio.gather(*(node.ready.wait() for node in nodes)), 40)
+    ready = asyncio.gather(*(node.ready.wait() for node in nodes))
+    try:
+        done, _ = await asyncio.wait([ready, *tasks], timeout=40, return_when=asyncio.FIRST_COMPLETED)
+        for task in tasks:
+            if task in done:
+                task.result()
+                raise ConnectionError("Koneksi simulator terhenti sebelum siap.")
+        if ready not in done:
+            raise TimeoutError("Simulator belum siap setelah 40 detik.")
+    finally:
+        if not ready.done():
+            ready.cancel()
+            await asyncio.gather(ready, return_exceptions=True)
     print(f"{len(nodes)} simulator terhubung. Tekan Ctrl+C untuk berhenti.", flush=True)
     await asyncio.gather(*tasks)
 
@@ -63,13 +77,21 @@ async def start(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", required=True)
-    parser.add_argument("--port", type=int, default=8883)
+    parser.add_argument("--port", type=int)
     parser.add_argument("--first", type=int, default=1)
     parser.add_argument("--last", type=int, default=60)
     parser.add_argument("--user")
     parser.add_argument("--ca")
     parser.add_argument("--local-plain", action="store_true")
     args = parser.parse_args()
+    if args.port is None:
+        args.port = 443 if args.host.strip().lower().startswith("wss://") else 8883
+    if not 1 <= args.port <= 65535:
+        parser.error("Port harus 1–65535.")
+    try:
+        args.host = broker_host(args.host, args.port, not args.local_plain)
+    except ValueError as exc:
+        parser.error(str(exc))
     if not 1 <= args.first <= args.last <= 60 or (args.local_plain and args.host != "127.0.0.1"):
         parser.error("Pilih kamar 1–60. Tanpa TLS hanya untuk 127.0.0.1.")
     try:

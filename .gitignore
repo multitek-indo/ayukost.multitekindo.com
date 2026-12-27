@@ -11,3 +11,4 @@ data/
 previews/
 firmware/src/secrets.h
 .pio/
+firmware/src/ayukost_config.h

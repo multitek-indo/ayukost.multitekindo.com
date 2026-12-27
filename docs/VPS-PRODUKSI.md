@@ -1,4 +1,4 @@
-# AyuKost 1.2.1 di VPS produksi
+# AyuKost 1.2.2 di VPS produksi
 
 Untuk VPS baru, ikuti bagian 1–3, lalu 5–7. Untuk membawa data LAB V1.2, tambahkan bagian 4 **sebelum** mengarahkan domain. Untuk memperbarui instalasi yang sudah aktif, langsung ke bagian 8. Jangan menjalankan installer awal di atas instalasi yang sudah ada.
 
@@ -56,7 +56,7 @@ sudo journalctl -u ayukost.service -n 40 --no-pager
 Harapkan `enabled`, `active`, satu listener di `127.0.0.1:18960`, dan respons berikut pada pemasangan kosong.
 
 ```json
-{"service":"ayukost","mode":"simulation","release":"mqtt-1","version":"1.2.1"}
+{"service":"ayukost","mode":"simulation","release":"mqtt-1","version":"1.2.2","monitor_only":false}
 ```
 
 Untuk login pertama jalankan dari **laptop** setelah mengganti pengguna dan alamat SSH.
@@ -178,7 +178,7 @@ curl -fsS --noproxy '*' -H 'Host: ayukost.multitekindo.com' http://127.0.0.1:189
 
 ## 6. Konfigurasi EMQX dan penerimaan
 
-Gunakan [panduan MQTT dan ACL](MQTT.md). Dashboard menggunakan host tanpa skema, TLS aktif, port 443 untuk WSS `/mqtt` atau 8883 untuk MQTT TCP TLS. Port dashboard 18960 terpisah dari port broker. Gunakan akun broker per perangkat dan hak akses topik per kamar.
+Gunakan [panduan MQTT dan ACL](MQTT.md). Untuk pra-produksi, ikuti [prosedur LAB](MQTT.md#pra-produksi-di-vps-lab). Dashboard menerima nama host atau URL WSS lengkap. Gunakan TLS aktif, port 443 untuk WSS `/mqtt` atau 8883 untuk MQTT TCP TLS. Port dashboard 18960 terpisah dari port broker. Gunakan akun broker per perangkat dan hak akses topik per kamar.
 
 | Pemeriksaan | Kriteria sebelum mulai mencatat |
 | --- | --- |

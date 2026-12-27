@@ -17,7 +17,7 @@ def run(*args):
 
 
 def perform(script, initial=False):
-    p = pexpect.spawn("sudo", ["env","PATH="+os.environ["PATH"],"bash",str(script)],
+    p = pexpect.spawn("sudo", ["env","PATH="+os.environ["PATH"],"bash",str(script), *([] if initial else ["--preproduction"])],
                       timeout=160, encoding="utf-8", echo=False)
     p.logfile_read = sys.stdout
     if initial:
@@ -62,7 +62,9 @@ with tempfile.TemporaryDirectory() as folder:
                    input=b"[Service]\nEnvironment=AYUKOST_HOSTS=127.0.0.1,ayukost.example\nEnvironment=AYUKOST_HTTPS=1\n",
                    stdout=subprocess.DEVNULL,check=True)
     perform("deploy/upgrade.sh")
-    assert "mqtt-1" in health() and '"version":"1.2.1"' in health()
+    assert "mqtt-1" in health() and '"version":"1.2.2"' in health()
+    assert '"monitor_only":true' in health()
+    print("PASS preproduction monitor-only guard")
     assert "simulation" in health()
     assert key == run("sudo","sha256sum","/var/lib/ayukost/broker.key")
     assert sql("SELECT count(*) FROM devices") == "[(60,)]"
@@ -83,6 +85,7 @@ with tempfile.TemporaryDirectory() as folder:
     assert check == "('QA', 4)"
     print("PASS offline preparation of real backup from upgraded service")
     run("sudo","bash","deploy/upgrade.sh","--rollback")
+    assert not Path(drop, "90-ayukost-monitor-only.conf").exists()
     assert "mqtt-1" not in health() and "simulation" in health()
     assert sql("SELECT count(*) FROM users") == "[(2,)]"
     print("PASS rollback + retained data")
