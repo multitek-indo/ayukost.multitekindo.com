@@ -359,7 +359,12 @@ def dashboard(req: Request):
                 status = req.app.state.bridge.status(unit)
                 room["device"] = dict(automatic=unit["automatic"], online=status["online"],
                                       reported=status["reported"], kind=status["kind"])
-        return dict(user=me(user), today=day, now=int(time.time()), rooms=rooms, events=events, mode=mode)
+        locations = dict(con.execute("SELECT room,label FROM room_locations").fetchall())
+        for room in rooms:
+            room["location"] = locations.get(room["id"], "")
+        property_name = con.execute("SELECT name FROM property_settings WHERE id=1").fetchone()[0]
+        return dict(user=me(user), today=day, now=int(time.time()), rooms=rooms, events=events, mode=mode,
+                    property_name=property_name)
 
 
 @app.get("/api/events")
@@ -575,6 +580,62 @@ def automation(number: int, data: Automation, req: Request):
         con.execute("UPDATE devices SET automatic=? WHERE room=?", (data.automatic, number))
         log(con, user["name"], f"Kamar {number:02d} · MQTT " + ("otomatis" if data.automatic else "pantau"))
     return {}
+
+
+class PropertyName(Payload):
+    name: str = Field(min_length=1, max_length=100)
+
+
+class RoomLocation(Payload):
+    first: int = Field(ge=1, le=60, strict=True)
+    last: int = Field(ge=1, le=60, strict=True)
+    label: str = Field(max_length=80)
+
+
+def management_text(value):
+    value = value.strip()
+    if any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise HTTPException(400, "Teks mengandung karakter tidak valid.")
+    return value
+
+
+@app.get("/api/management/property")
+def property_settings(req: Request):
+    with authorized(req) as (con, _):
+        return dict(con.execute("SELECT name FROM property_settings WHERE id=1").fetchone())
+
+
+@app.put("/api/management/property")
+def save_property(data: PropertyName, req: Request):
+    name = management_text(data.name)
+    if not name:
+        raise HTTPException(400, "Nama kos wajib diisi.")
+    with authorized(req, write=True, admin=True) as (con, user):
+        con.execute("UPDATE property_settings SET name=? WHERE id=1", (name,))
+        log(con, user["name"], "Mengubah nama kos")
+    return {"name": name}
+
+
+@app.get("/api/management/locations")
+def room_locations(req: Request):
+    with authorized(req) as (con, _):
+        return [dict(row) for row in con.execute(
+            """SELECT rooms.id AS room, COALESCE(room_locations.label,'') AS label
+            FROM rooms LEFT JOIN room_locations ON rooms.id=room_locations.room ORDER BY rooms.id""")]
+
+
+@app.put("/api/management/locations")
+def save_locations(data: RoomLocation, req: Request):
+    label = management_text(data.label)
+    if data.first > data.last:
+        raise HTTPException(400, "Rentang kamar tidak valid.")
+    with authorized(req, write=True, admin=True) as (con, user):
+        con.executemany(
+            """INSERT INTO room_locations(room,label) VALUES(?,?)
+            ON CONFLICT(room) DO UPDATE SET label=excluded.label""",
+            ((number, label) for number in range(data.first, data.last+1)))
+        log(con, user["name"], f"Mengatur lokasi kamar {data.first}–{data.last}")
+    return {"updated": data.last-data.first+1}
 
 
 app.mount("/", StaticFiles(directory=WEB, html=True))
