@@ -133,3 +133,23 @@ jobs:
           python -m pip install platformio
           cp firmware/src/secrets.example.h firmware/src/secrets.h
           pio run --project-dir firmware
+  esp32-wss:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Verify the shipped Arduino IDE sketch
+        run: |
+          python3 firmware/package_wss.py --check
+          unzip -q firmware/src/AyuKost_WSS_1.0.2_Arduino_IDE.zip -d "$RUNNER_TEMP/arduino"
+      - name: Install ESP32 board and libraries
+        run: |
+          index=https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index --additional-urls "$index"
+          arduino-cli core install esp32:esp32@3.2.1 --additional-urls "$index"
+          arduino-cli lib install WiFiManager@2.0.17 ArduinoJson@7.3.1
+      - name: Compile Arduino WSS for classic ESP32
+        run: arduino-cli compile --fqbn esp32:esp32:esp32 "$RUNNER_TEMP/arduino/AyuKost_WSS"
