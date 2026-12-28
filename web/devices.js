@@ -83,7 +83,11 @@ function deviceCells() {
   return `<div class="legend">${legend}</div>${cells?`<div class="grid">${cells}</div>`:noData('Tidak ada perangkat dalam filter ini.')}
     <div class="deviceNote"><span>${icon('bolt',15)}Otomatis</span><span>${icon('wifi',15)}Pantau</span><span><i></i>Broker khusus</span></div>`;
 }
-function deviceStatus(d) {
+function deviceStatus(d,ack={}) {
+  // Both timestamps have second precision. A conflicting sample in the same
+  // second may still predate the manual ACK. Keep the two sources separate.
+  const waiting=d.online && (d.seen<Number(ack.at) ||
+    (d.seen===Number(ack.at) && powerLabel(d.reported)!==ack.on));
   return `<div class="resident"><span class="tile ${deviceState(d)}">${icon('wifi')}</span>
     <span><strong>${d.device}</strong><small>${esc(deviceLabel(d))}</small></span>
     <span class="badge ${d.automatic?'active':'planned'}">${d.automatic?'Otomatis':'Pantau'}</span></div>
@@ -91,8 +95,8 @@ function deviceStatus(d) {
       ${pair('Koneksi broker',d.connected?'Terhubung':d.configured?'Terputus':'Belum diatur')}
       ${pair('Lokasi',esc(roomById(d.room)?.location || 'Belum diatur'))}
       ${pair('Target jadwal',powerLabel(d.target))}
-      ${pair('Laporan perangkat',powerLabel(d.reported))}
-      ${pair('Balasan terakhir',d.seen?messageTime(d.seen):'—')}
+      ${pair('Laporan rutin',waiting?'Menunggu pembaruan':powerLabel(d.reported))}
+      ${pair('Waktu laporan rutin',!waiting && d.seen?messageTime(d.seen):'—')}
       ${pair('ACK otomatis',d.ack?messageTime(d.ack):'—')}</dl>
     <small>Laporan digital dan ACK tidak memastikan posisi kontak relay atau adanya tegangan.</small>
     ${d.online && d.kind==='esp32' && d.reported!==d.target ? '<p>Target jadwal berbeda dari laporan perangkat. Periksa mode dan koneksi.</p>':''}
@@ -136,7 +140,12 @@ async function sendBench(d,on) {
     const ack=await api('mqtt/'+d.room+'/bench','POST',{on,revision:d.bench_revision},AbortSignal.timeout(36000));
     if (ack.room!==d.room || ack.device!==d.device || ack.on!==on || !ack.id)
       throw Error('Balasan tidak sesuai dengan perintah.');
-    output.textContent='ACK BENCH '+label+' · '+messageTime(ack.at)+' · ID '+ack.id;
+    const latency=Number.isFinite(ack.elapsed_ms)?' · '+ack.elapsed_ms+' ms':'';
+    output.textContent='ACK BENCH '+label+latency+' · '+messageTime(ack.at)+' · ID '+ack.id+
+      '. Gunakan Periksa jalur koneksi untuk membaca ulang.';
+    output.dataset.at=ack.at;
+    output.dataset.on=label;
+    if (output.isConnected && dialog.open) $('#deviceStatus').innerHTML=deviceStatus(d,output.dataset);
   } catch (err) {
     output.textContent='Belum terkonfirmasi. '+err.message;
   } finally {
@@ -148,10 +157,73 @@ function deviceDialog(d) {
   modal(`Kamar ${num(d.room)} · MQTT`,`<section class="preview benchPanel">
     <div id="benchButtons">${benchButtons(d)}</div>
     <small id="benchResult" role="status"></small>
-    </section><div id="deviceStatus" data-number="${d.room}">${deviceStatus(d)}</div>
+    </section>
+    <button class="secondary wide traceButton" ${action('trace',d.room)}>${icon('wifi',17)}Periksa jalur koneksi</button>
+    <div id="deviceStatus" data-number="${d.room}">${deviceStatus(d)}</div>
     <small id="probeResult" role="status"></small>
     <button class="link wide" ${action('custom',d.room)}>${icon('edit',16)}${d.custom?'Ubah':'Atur'} broker khusus</button>`);
 }
+function routeSummary(r) {
+  if (!r.connected) return 'Koneksi uji dari VPS ke broker gagal. '+(r.bridge?
+    'Koneksi rutin masih aktif. Periksa batas sesi dan izin klien uji.':
+    'Periksa jaringan VPS, layanan broker dan log EMQX. Status broker dari lokasi lain belum diketahui.');
+  if (!r.subscribed) return 'Periksa izin baca topik state pada akun dasbor.';
+  if (!r.published) return 'Periksa izin kirim topik cmd dan koneksi broker.';
+  if (!r.reply) return (r.peers_online?'Kamar lain pada profil ini masih online. ':
+    r.peers?'Semua kamar di profil ini belum terpantau online. Periksa juga jaringan bersama dan izin broker. ':'')+
+    'Periksa daya papan, Wi-Fi, jam, ID dan izin topik di Serial Monitor. PUBACK hanya mengonfirmasi penerimaan di broker.';
+  if (!r.bridge) return 'Jalur uji berfungsi. Koneksi rutin dasbor bermasalah. Periksa sesi MQTT dan izin akun dasbor.';
+  if (r.kind==='bench') return 'Papan menjawab dalam mode BENCH. ON/OFF berlaku di RAM. GPIO dan relay fisik tidak diuji.';
+  if (r.kind==='sim') return 'Simulator menjawab. Papan fisik belum diuji.';
+  return 'Perangkat menjawab. Laporan GPIO belum membuktikan posisi kontak atau tegangan. Minta teknisi memeriksa jalur keluaran.';
+}
+
+function routeReport(r) {
+  const step=(name,ok,pass,fail)=>`<li class="${ok===null?'empty':ok?'active':'off'}">
+    <span>${icon(ok===null?'clock':ok?'check':'x',15)}</span>${name}
+    <b>${esc(ok===null?'Belum diuji':ok?pass:fail)}</b></li>`;
+  return `<small>${esc(r.device)} · ${messageTime(r.at)}</small>
+    <ul class="routeSteps">
+      ${step('Dasbor → API',true,'Terhubung')}
+      ${step('MQTT rutin',r.bridge,'Terhubung','Terputus')}
+      ${step('VPS → broker',r.connected,'Login berhasil','Gagal')}
+      ${step('Langganan state',r.connected?r.subscribed:null,'Diterima','Gagal')}
+      ${step('Kirim ping',r.subscribed?r.published:null,'PUBACK','Gagal')}
+      ${step('Balasan perangkat',r.published?r.reply:null,r.elapsed_ms+' ms','Belum pasti')}
+    </ul>
+    ${r.reply?`<strong>${kindName(r)} · ${powerLabel(r.on)}</strong>` : ''}
+    <div class="preview"><strong>Hasil pemeriksaan</strong>
+      ${r.reason?`<p>${esc(r.reason)}</p>`:''}<p>${esc(routeSummary(r))}</p>
+      ${r.warning?`<p>Pesan koneksi rutin · ${esc(r.warning)}</p>`:''}
+    </div>
+    <small>${r.peers?`Kamar lain pada profil ini · ${r.peers_online}/${r.peers} online`:'Tidak ada kamar lain pada profil ini.'}</small>
+    ${r.id?`<small>ID ping · ${esc(r.id)}</small>`:''}`;
+}
+
+async function traceRoom(d) {
+  if (!data?.user.admin) return;
+  modal('Jalur koneksi · Kamar '+num(d.room),
+    `<section id="traceReport" role="status"><p>Memeriksa jalur dari VPS ke broker dan perangkat. Hanya ping, tanpa ON/OFF…</p></section>
+    <button class="secondary wide" ${action('trace',d.room)} disabled>Periksa lagi</button>`);
+  const area=$('#traceReport'), again=area.nextElementSibling;
+  const controller=new AbortController();
+  const stop=()=>controller.abort();
+  const timer=setTimeout(stop,30000);
+  dialog.addEventListener('close',stop,{once:true});
+  try {
+    const result=await api('mqtt/'+d.room+'/diagnose','POST',{},controller.signal);
+    if (result.room!==d.room || result.device!==d.device) throw Error('Identitas perangkat tidak cocok.');
+    area.innerHTML=routeReport(result);
+  } catch (err) {
+    area.textContent=navigator.onLine===false?'Browser melaporkan offline. Periksa jaringan HP atau komputer.':
+      err.message+' Pemeriksaan belum tuntas. Kondisi broker dan perangkat belum dapat dipastikan.';
+  } finally {
+    clearTimeout(timer);
+    dialog.removeEventListener('close',stop);
+    again.disabled=false;
+  }
+}
+
 function deviceSettings(d) {
   const initial = d.custom ? d : {host:d.host,port:d.port,username:'',tls:d.tls,saved:false};
   modal('Broker khusus · Kamar '+num(d.room), `<p>Koneksi ini hanya digunakan oleh ${d.device}. Setelah disimpan, perangkat masuk mode pantau.</p>
@@ -181,9 +253,14 @@ async function pollDevices() {
     if (detail) {
       const unit=currentDevice(detail.dataset.number);
       const old=previous.devices.find(d=>d.room===unit.room);
-      if (old?.bench_revision!==unit.bench_revision || old?.kind!==unit.kind) $('#benchResult').textContent='';
+      const bench=$('#benchResult');
+      if (old?.bench_revision!==unit.bench_revision || old?.kind!==unit.kind) {
+        bench.textContent='';
+        delete bench.dataset.at;
+        delete bench.dataset.on;
+      }
       $('#benchButtons').innerHTML=benchButtons(unit);
-      detail.innerHTML=deviceStatus(unit);
+      detail.innerHTML=deviceStatus(unit,bench.dataset);
       const probe=$('#probeResult');
       if (probe?.dataset.stale) {
         probe.textContent='Koneksi dasbor pulih. Ulangi uji untuk memeriksa balasan.';
@@ -209,7 +286,8 @@ async function pollDevices() {
       $('#probeResult').dataset.stale='1';
     }
     if ($('#brokerSummary')) $('#brokerSummary').textContent='Status broker belum dapat diperbarui.';
-    if ($('#deviceSync')) $('#deviceSync').textContent='Koneksi dasbor terputus. Status terakhir mungkin kedaluwarsa.';
+    if ($('#deviceSync')) $('#deviceSync').textContent=navigator.onLine===false?
+      'Browser melaporkan offline. Periksa Wi-Fi atau data seluler.':'API dasbor tidak dapat dijangkau. Status broker dan papan belum dapat dipastikan.';
   } finally { loadingDevices=false; }
 }
 setInterval(pollDevices,5000);

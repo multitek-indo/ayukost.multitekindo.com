@@ -602,6 +602,34 @@ def probe(number: int, req: Request):
     return {"queued": True, "probe": token}
 
 
+def diagnostic_room(req, number):
+    with authorized(req, admin=True) as (con, _):
+        get_device(con, number)
+        units = read_config(con)[1]
+        unit = units[number - 1]
+        if not unit["key"]:
+            raise HTTPException(409, "Broker kamar belum aktif.")
+        return unit, [u for u in units if u["key"] == unit["key"] and u["room"] != number]
+
+
+@app.post("/api/mqtt/{number}/diagnose")
+async def diagnose_room(number: int, req: Request, data: Payload):
+    state = req.app.state
+    unit, _ = await asyncio.to_thread(diagnostic_room, req, number)
+    if state.bench_lock.locked():
+        raise HTTPException(409, "Uji lain sedang berlangsung. Tunggu hasilnya.")
+    async with state.bench_lock:
+        result = await bench_commands.diagnose(unit, state.bridge.tls)
+        current, peers = await asyncio.to_thread(diagnostic_room, req, number)
+        if current["key"] != unit["key"]:
+            raise HTTPException(409, "Profil berubah. Ulangi pemeriksaan.")
+        status = state.bridge.status(current)
+        return dict(room=number, device=current["device"], at=int(time.time()),
+                    bridge=status["connected"], warning=status["warning"],
+                    peers=len(peers), peers_online=sum(state.bridge.status(u)["online"] for u in peers),
+                    **result)
+
+
 class BenchCommand(Payload):
     on: bool = Field(strict=True)
     revision: str = Field(min_length=1, max_length=96)

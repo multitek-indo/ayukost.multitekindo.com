@@ -450,6 +450,7 @@ async function click(button) {
     case 'resetDone': dialog.close();return;
     case 'deviceFilter': deviceFilter=deviceFilter===id?'':id; $('#deviceLive').innerHTML=deviceCells(); return;
     case 'device': return deviceDialog(currentDevice(id));
+    case 'trace': traceRoom(currentDevice(id)); return;
     case 'manualCheck': return manualDialog(currentDevice(id));
     case 'startCheck': startManualCheck(currentDevice(id)); return;
     case 'benchOn':

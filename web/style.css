@@ -456,3 +456,14 @@ aside .brand{overflow-wrap:anywhere;min-width:0}
 .benchPanel .actions{margin-top:10px}
 .benchPanel .secondary{background:var(--surface)}
 #benchResult:not(:empty){margin-top:10px;color:var(--ink);overflow-wrap:anywhere}
+
+.traceButton{margin:0 0 8px}
+#traceReport{overflow-wrap:anywhere}
+#traceReport small{margin-top:10px}
+.routeSteps{padding:0;list-style:none;margin:12px 0}
+.routeSteps li{display:grid;grid-template-columns:24px 1fr auto;align-items:center;gap:9px;
+  border-bottom:1px solid var(--line);padding:9px 0;font-size:13px}
+.routeSteps li span{display:grid;place-items:center;border-radius:50%;width:24px;height:24px;
+  background:var(--soft);color:var(--color)}
+.routeSteps b{color:var(--color);font-size:12px;text-align:right}
+@media(max-width:380px){.routeSteps li{font-size:12px;gap:6px}.routeSteps b{font-size:11px}}
