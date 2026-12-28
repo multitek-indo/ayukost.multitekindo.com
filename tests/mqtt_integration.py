@@ -167,7 +167,7 @@ async def exercise(port, password, admin, controller=None):
                         assert check["reply"] and check["kind"]=="bench" and check["on"] is value
                         assert check["id"] != ack["id"]
                     assert all(not node.commands for node in nodes[:-1])
-                    print("PASS API -> WSS -> Arduino ZIP 1.0.1 C++ handlers -> ACK + readback ON/OFF, room 60 only")
+                    print("PASS API -> WSS -> Arduino ZIP 1.0.2 C++ handlers -> ACK + readback ON/OFF, room 60 only")
     finally:
         for t in tasks:
             t.cancel()

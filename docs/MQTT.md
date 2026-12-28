@@ -1,6 +1,8 @@
 # AyuKost · MQTT satu ESP32 per kamar
 
-Untuk demonstrasi dan penelusuran gangguan, ikuti [panduan diagnostik lapangan WSS 1.0.1](DIAGNOSTIK-LAPANGAN.md). Menu **Periksa jalur koneksi** hanya mengirim satu ping. Tombol ON/OFF tetap khusus LAB.
+Untuk demonstrasi dan penelusuran gangguan, ikuti [panduan diagnostik lapangan WSS 1.0.2](DIAGNOSTIK-LAPANGAN.md). Menu **Periksa jalur koneksi** hanya mengirim satu ping. Tombol ON/OFF tetap khusus LAB.
+
+Baca [prosedur Wi-Fi, migrasi 1.0.1 dan uji pemulihan](ESP32-WIFI.md) sebelum menyalakan papan.
 
 ## Pra-produksi di VPS LAB
 
@@ -167,7 +169,7 @@ Jika ACK tidak diterima, hasil belum pasti. Periksa **Uji balasan** dan Serial M
 
 ## ESP32 uji
 
-Target PlatformIO hanya mengompilasi `src/main.cpp` untuk MQTT TCP dengan TLS. Berkas `src/AyuKost V1.0.cpp` merupakan controller WSS terpisah untuk Arduino-ESP32 3.x. Controller WSS 1.0.1 memisahkan konfigurasi per perangkat dan melewati inisialisasi GPIO relay serta pembacaan/penulisan status relay di NVS saat `BENCH_MODE=true`. Mode ini tidak mencegah firmware lain mengendalikan perangkat. Gunakan papan uji yang terpisah dari beban. Buka folder `firmware` menggunakan PlatformIO. Untuk setiap papan, salin `src/secrets.example.h` ke `src/secrets.h` dan isi ROOM 1–60, Wi-Fi, broker TLS, akun khusus perangkat, serta root CA PEM yang benar. Jangan masukkan file rahasia ke Git. Build, upload dan buka serial monitor 115200 pada komputer yang tersambung ke ESP32.
+Target PlatformIO hanya mengompilasi `src/main.cpp` untuk MQTT TCP dengan TLS. Berkas `src/AyuKost V1.0.cpp` merupakan controller WSS terpisah untuk Arduino-ESP32 3.x. Controller WSS 1.0.2 memisahkan konfigurasi per perangkat dan melewati inisialisasi GPIO relay serta pembacaan/penulisan status relay di NVS saat `BENCH_MODE=true`. Mode ini tidak mencegah firmware lain mengendalikan perangkat. Gunakan papan uji yang terpisah dari beban. Buka folder `firmware` menggunakan PlatformIO. Untuk setiap papan, salin `src/secrets.example.h` ke `src/secrets.h` dan isi ROOM 1–60, Wi-Fi, broker TLS, akun khusus perangkat, serta root CA PEM yang benar. Jangan masukkan file rahasia ke Git. Build, upload dan buka serial monitor 115200 pada komputer yang tersambung ke ESP32.
 
 ```bash
 cd firmware
