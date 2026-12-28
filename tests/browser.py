@@ -237,6 +237,9 @@ def exercise(browser, url, password, temporary):
     page.click("tbody tr button")
     click("end")
     click("vacate")
+    # Navigation is ignored while the checkout save is refreshing the room list.
+    expect(page.locator("#toast")).to_have_text("Sewa diakhiri.")
+    expect(page.locator("#roomData .emptyMsg")).to_have_text("Tidak ada kamar yang sesuai.")
     page.click('[data-action=nav][data-id=home]')
     expect(page.locator(".cell.empty")).to_have_count(60)
     click("simulation")
