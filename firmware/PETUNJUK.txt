@@ -1,0 +1,52 @@
+AyuKost WSS 1.0.2 · Wi-Fi ESP32 klasik · Multitek Indonesia
+
+Gunakan satu ESP32 uji tanpa beban. BENCH_MODE=true. Perintah ON/OFF
+diuji di RAM dan kembali OFF saat reboot. GPIO 25 tidak digerakkan.
+Jangan menghubungkan pengujian ini ke pengendali kamar berpenghuni.
+
+1. Ekstrak seluruh ZIP ke folder baru. Buka AyuKost_WSS/AyuKost_WSS.ino
+   di Arduino IDE. Biarkan ayukost.cpp dan kedua header di folder itu.
+   Untuk memasang board, tambahkan URL berikut di Preferences bila perlu.
+   https://espressif.github.io/arduino-esp32/package_esp32_index.json
+   Pilih esp32 oleh Espressif Systems 3.2.1, ESP32 Dev Module klasik,
+   WiFiManager 2.0.17 oleh tzapu dan ArduinoJson 7.3.1. Gunakan ukuran
+   flash dan partisi yang sesuai dengan papan. Serial Monitor 115200.
+
+2. Isi ayukost_config.h secara lokal. Jika memakai versi 1.0.1, gunakan
+   kembali header pribadi Anda setelah memeriksa ROOM (1 sampai 60),
+   URI WSS /mqtt, USER dan PASSWORD EMQX serta AP_PASSWORD yang unik
+   (8 sampai 63 karakter). Jangan membagikan file berisi sandi.
+   Verifikasi dan unggah hanya ke perangkat LAB yang diizinkan.
+   Pertahankan partisi NVS lama untuk migrasi. Jangan pilih erase all flash.
+
+3. Setelah boot, ESP32 mencoba profil terverifikasi, atau profil bawaan
+   yang tersimpan oleh 1.0.1 jika belum ada profil baru. Jika tidak ada
+   konfigurasi, cari AyuKost-01 (sesuai ROOM) dari HP lalu buka
+   http://192.168.4.1/ bila halaman belum muncul. Pilih Configure WiFi,
+   isi jaringan 2,4 GHz dan sandi. Setelah pengiriman, AP ditutup untuk
+   menguji koneksi. Tunggu log [WiFi] Profile verified sebelum mematikan
+   daya. IP harus stabil 30 detik dan ada sinkronisasi NTP baru.
+   Jika DNS atau UDP 123 diblokir, periksa jaringan dan log NTP.
+   Jika belum ada profil, portal yang habis waktu terbuka lagi setelah 10 detik.
+
+4. Mengganti jaringan saat sudah terkonfigurasi
+   Setelah log startup muncul, tahan BOOT (GPIO 0) selama 5 detik
+   sampai terlihat [WiFi] Setup AP, lalu lepaskan. Jangan tahan BOOT
+   saat menyalakan atau mereset papan. Portal berakhir setelah 180 detik
+   meskipun dibuka berulang. Sandi salah atau perubahan yang tidak
+   tervalidasi tidak menimpa profil terverifikasi. Jika jaringan lama
+   pernah tersimpan di SDK, instalasi 1.0.1 berikutnya dapat membacanya.
+
+5. Verifikasi
+   Cari [MQTT] Subscription ready. Contoh kamar 01 memakai ID
+   ayukost-esp-01, subscribe ayukost/v1/01/cmd dan publish
+   ayukost/v1/01/state. Pastikan hanya satu perangkat untuk kamar uji.
+   Jalankan Periksa jalur koneksi dan Diagnostik 3 ping di Super Admin.
+   Monitor-only tetap mengunci SET. Uji ON/OFF hanya pada broker LAB
+   terisolasi yang diizinkan. Cocokkan ID dengan [TX] dan baca ulang.
+
+6. Matikan hanya router LAB lalu hidupkan kembali. ESP32 mencoba kembali
+   otomatis tanpa portal saat profil tersedia. Mode BENCH dapat reboot
+   setelah 5 menit tanpa IP. Jika IP tersedia, gangguan internet atau
+   broker tidak memicu reboot Wi-Fi. Uji ulang setelah daya diputus.
+   Baca docs/ESP32-WIFI.md di repo untuk matriks penerimaan dan rollback.

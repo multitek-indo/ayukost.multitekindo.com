@@ -2,7 +2,7 @@
 /*
  * MULTITEK INDONESIA
  * AyuKost ESP32 Controller
- * Version: 1.0.1
+ * Version: 1.0.2
  *
  * Target:
  * ESP32 Classic
@@ -27,6 +27,9 @@
 #include "driver/gpio.h"
 #include "esp_crt_bundle.h"
 #include "esp_timer.h"
+#include "esp_wifi.h"
+#include "esp_sntp.h"
+#include "esp_rom_crc.h"
 #include "mqtt_client.h"
 
 #if !CONFIG_IDF_TARGET_ESP32 || \
@@ -59,7 +62,7 @@ constexpr bool BENCH_MODE = true;
 // false = mulai dari OFF.
 constexpr bool RESTORE_LAST_STATE = true;
 
-constexpr char VERSION[] = "1.0.1";
+constexpr char VERSION[] = "1.0.2";
 
 static_assert(
     ROOM >= 1 && ROOM <= 60,
@@ -704,8 +707,321 @@ static esp_mqtt_client_handle_t startMqtt() {
 }
 
 // ==================================================
-// 13. WIFI NETWORK TASK
+// 13. WIFI RECOVERY
 // ==================================================
+
+namespace wifiRecovery {
+
+constexpr uint32_t CONNECT_MS = 15000;
+constexpr uint32_t PORTAL_MS = 180000;
+constexpr uint32_t STABLE_MS = 30000;
+constexpr uint32_t VALIDATE_MS = 90000;
+constexpr uint32_t RESTART_MS = 300000;
+constexpr uint32_t BUTTON_MS = 5000;
+constexpr uint8_t BUTTON = 0;  // BOOT on a classic ESP32 DevKit, after startup
+constexpr uint8_t ATTEMPTS = 3;
+constexpr char PRIMARY[] = "ayu_wifi";
+constexpr char BACKUP[] = "ayu_backup";
+static std::atomic<bool> synced{false};
+static std::atomic<uint32_t> heartbeat{0};
+
+// One NVS blob per profile. The marker is added only after validation.
+// CRC detects damaged records. It does not encrypt credentials.
+struct Profile {
+    char ssid[33]{};
+    char password[65]{};
+    uint8_t version = 1;
+    uint8_t verified = 0;
+    uint32_t crc = 0;
+
+    bool present() const { return ssid[0] != 0; }
+    bool same(const Profile& other) const {
+        return !strcmp(ssid, other.ssid) && !strcmp(password, other.password);
+    }
+    uint32_t checksum() const {
+        return esp_rom_crc32_le(0, reinterpret_cast<const uint8_t*>(this), offsetof(Profile, crc));
+    }
+    bool valid() const {
+        return version == 1 && verified == 1 && present() && !ssid[32] && !password[64]
+            && crc == checksum();
+    }
+};
+
+static Profile load(const char* space) {
+    Preferences nvs;
+    Profile p;
+    if (!nvs.begin(space, true)) return {};
+    const bool ok = nvs.getBytesLength("profile") == sizeof(p) &&
+                    nvs.getBytes("profile", &p, sizeof(p)) == sizeof(p);
+    nvs.end();
+    return ok && p.valid() ? p : Profile{};
+}
+
+static bool save(const char* space, const Profile& p) {
+    Preferences nvs;
+    if (!p.valid() || !nvs.begin(space, false)) return false;
+    const bool ok = nvs.putBytes("profile", &p, sizeof(p)) == sizeof(p);
+    nvs.end();
+    return ok && load(space).same(p);
+}
+
+static bool promote(Profile p) {
+    const Profile previous = load(PRIMARY);
+    if (previous.same(p)) return true;
+    // Preserve the last working network before replacing it, even on power loss.
+    if (previous.present() && !load(BACKUP).same(previous) && !save(BACKUP, previous))
+        return false;
+    p.verified = 1;
+    p.crc = p.checksum();
+    return save(PRIMARY, p);
+}
+
+// Read the driver profile once for upgrades from 1.0.1, and after portal input.
+// The ESP-IDF buffers may be full and have no trailing NUL.
+static Profile stationProfile() {
+    wifi_config_t cfg{};
+    Profile p;
+    if (esp_wifi_get_config(WIFI_IF_STA, &cfg) == ESP_OK) {
+        memcpy(p.ssid, cfg.sta.ssid, sizeof(cfg.sta.ssid));
+        memcpy(p.password, cfg.sta.password, sizeof(cfg.sta.password));
+    }
+    return p;
+}
+
+static bool hasIP() {
+    return WiFi.status() == WL_CONNECTED && uint32_t(WiFi.localIP()) != 0;
+}
+
+static void stopRadio() {
+    // Do not clear the SDK's saved credentials or touch the relay.
+    WiFi.persistent(false);
+    WiFi.mode(WIFI_OFF);
+}
+
+class Recovery {
+    enum class Phase { Portal, Wait, Joining, Online };
+    WiFiManager wm;
+    Profile primary, backup, candidate;
+    Phase phase = Phase::Wait;
+    uint32_t since = 0, offlineSince = 0, pressedAt = 0;
+    uint8_t failures = 0;
+    bool secondary = false, submitted = false, pressed = false, handled = false;
+    bool needsSave = false, warned = false;
+
+    const Profile& selected() const {
+        if (candidate.present()) return candidate;
+        return secondary ? backup : primary;
+    }
+
+    void reload() {
+        const Profile stored = load(PRIMARY);
+        const Profile fallback = load(BACKUP);
+        // Keep the in-memory profile if a read fails during recovery.
+        if (stored.present()) primary = stored;
+        if (fallback.present()) backup = fallback;
+        if (!primary.present() && backup.present()) {
+            primary = backup;
+            backup = {};
+        }
+        if (primary.same(backup)) backup = {};
+        if (!backup.present()) secondary = false;
+    }
+
+    bool requested(uint32_t now) {
+        if (digitalRead(BUTTON) != LOW) {
+            pressed = handled = false;
+        } else if (!pressed) {
+            pressed = true;
+            pressedAt = now;
+        } else if (!handled && now - pressedAt >= BUTTON_MS) {
+            handled = true;
+            return true;
+        }
+        return false;
+    }
+
+    void waitRetry() {
+        phase = Phase::Wait;
+        since = millis();
+    }
+
+    void portal() {
+        if (strlen(AP_PASSWORD) < 8 || strlen(AP_PASSWORD) > 63 ||
+            !strcmp(AP_PASSWORD, "GANTI_PASSWORD_AP")) {
+            Serial.println("[WiFi] Configure a unique AP_PASSWORD first");
+            if (!primary.present()) waitRetry();
+            return;
+        }
+        stopRadio();
+        candidate = {};
+        submitted = false;
+        secondary = false;
+        failures = 0;
+        phase = Phase::Portal;
+        since = millis();
+        Serial.printf("[WiFi] Setup AP %s (180 s)\n", apName);
+        // In non-blocking mode startConfigPortal can return false on success.
+        wm.startConfigPortal(apName, AP_PASSWORD);
+    }
+
+    void join() {
+        if (!selected().present()) {
+            portal();
+            return;
+        }
+        WiFi.persistent(false);
+        WiFi.setAutoReconnect(false);  // one retry scheduler, no competing attempts
+        phase = Phase::Joining;
+        since = millis();
+        Serial.printf("[WiFi] Join %s %u/%u\n",
+                      candidate.present() ? "candidate" : secondary ? "backup" : "primary",
+                      unsigned(failures + 1), unsigned(ATTEMPTS));
+        if (WiFi.mode(WIFI_STA) && esp_wifi_set_storage(WIFI_STORAGE_RAM) == ESP_OK)
+            WiFi.begin(selected().ssid, selected().password);
+    }
+
+    void rejectCandidate() {
+        Serial.println("[WiFi] Candidate not confirmed. Stored profiles retained");
+        candidate = {};
+        stopRadio();
+        offlineSince = millis();
+        waitRetry();
+    }
+
+    void processPortal(uint32_t now) {
+        // Elapsed time is independent of portal traffic and survives millis() wrap.
+        if (now - since < PORTAL_MS && wm.getConfigPortalActive()) wm.process();
+        const bool expired = millis() - since >= PORTAL_MS;
+        if (!submitted && !expired && wm.getConfigPortalActive()) return;
+        if (submitted && !expired) candidate = stationProfile();
+        if (wm.getConfigPortalActive()) wm.stopConfigPortal();
+        stopRadio();
+        offlineSince = millis();
+        if (candidate.present() || primary.present()) join();
+        else waitRetry();  // unconfigured boards reopen the portal after a pause
+    }
+
+    void failed() {
+        if (candidate.present()) {
+            rejectCandidate();
+            return;
+        }
+        esp_wifi_disconnect();
+        if (++failures >= ATTEMPTS) {
+            failures = 0;
+            stopRadio();
+            reload();
+            secondary = backup.present() && !secondary;
+            Serial.println("[WiFi] Radio reset. Profiles reloaded");
+        }
+        waitRetry();
+    }
+
+    void connected() {
+        phase = Phase::Online;
+        since = millis();
+        failures = 0;
+        warned = false;
+        needsSave = candidate.present() || !selected().verified;
+        // Do not accept a valid clock left over from a different network.
+        esp_sntp_stop();
+        synced.store(false);
+        configTime(0, 0, "pool.ntp.org", "time.google.com");
+        Serial.println("[WiFi] Got IP. Waiting for fresh NTP");
+    }
+
+    void online(uint32_t now) {
+        if (!hasIP()) {
+            offlineSince = now;
+            if (candidate.present()) rejectCandidate();
+            else failedAfterLoss();
+            return;
+        }
+        const bool ntp = synced.load() && timeValid();
+        if (!ntp && !warned && now - since >= VALIDATE_MS) {
+            warned = true;
+            Serial.println("[WiFi] IP OK, NTP unavailable. Check DNS/Internet/UDP 123");
+            // Only abandon an unverified change when we have a known fallback.
+            if (candidate.present() && primary.present()) rejectCandidate();
+            return;
+        }
+        if (!needsSave || now - since < STABLE_MS || !ntp) return;
+        needsSave = false;
+        const Profile current = stationProfile();
+        if (!current.present() || !current.same(selected()) || !promote(current)) {
+            Serial.println("[WiFi] Profile not saved. Verify NVS and retry setup");
+            return;
+        }
+        candidate = {};
+        secondary = false;
+        reload();
+        Serial.println("[WiFi] Profile verified (30 s + fresh NTP)");
+    }
+
+    void failedAfterLoss() {
+        esp_wifi_disconnect();
+        Serial.println("[WiFi] Lost IP. Retrying in 10 s");
+        waitRetry();
+    }
+
+public:
+    void begin() {
+        pinMode(BUTTON, INPUT_PULLUP);
+        reload();
+        if (!primary.present() && WiFi.mode(WIFI_STA)) {
+            primary = stationProfile();  // provisional legacy SDK profile
+            stopRadio();
+        }
+        sntp_set_time_sync_notification_cb([](struct timeval*) { synced.store(true); });
+        wm.setDebugOutput(false);
+        wm.setRestorePersistent(false);
+        wm.setConfigPortalBlocking(false);
+        wm.setWebPortalClientCheck(false);
+        wm.setAPClientCheck(false);
+        // The application owns the hard deadline and the actual STA connection.
+        wm.setConfigPortalTimeout(0);
+        wm.setSaveConnect(false);
+        wm.setSaveConnectTimeout(1);
+        wm.setSaveConfigCallback([this]() { submitted = true; });
+        offlineSince = millis();
+        join();
+    }
+
+    bool tick() {
+        const uint32_t now = millis();
+        if (requested(now) && phase != Phase::Portal) {
+            portal();
+        } else if (phase == Phase::Portal) {
+            processPortal(now);
+        } else if (phase == Phase::Online) {
+            online(now);
+        } else if (phase == Phase::Joining && hasIP()) {
+            connected();
+        } else if (BENCH_MODE && primary.present() && now - offlineSince >= RESTART_MS) {
+            Serial.println("[WiFi] BENCH offline 5 min. Restart");
+            ESP.restart();
+        } else if (phase == Phase::Joining && now - since >= CONNECT_MS) {
+            failed();
+        } else if (phase == Phase::Wait && now - since >= WIFI_RETRY_MS) {
+            join();
+        }
+        return phase == Phase::Online;
+    }
+};
+
+// Independent heartbeat. Never reset a hardware controller on a network fault.
+static void supervise() {
+    static bool reported = false;
+    const uint32_t last = heartbeat.load();
+    if (millis() - last < RESTART_MS) {
+        reported = false;
+    } else if (!reported) {
+        reported = true;
+        Serial.println("[SYSTEM] Network task stalled for 5 min");
+        if (BENCH_MODE) ESP.restart();
+    }
+}
+}  // namespace wifiRecovery
 
 static void networkTask(void*) {
 
@@ -716,56 +1032,20 @@ static void networkTask(void*) {
 
     vTaskDelay(pdMS_TO_TICKS(bootDelay));
 
-    WiFi.mode(WIFI_STA);
+    static wifiRecovery::Recovery wifi;
+    wifi.begin();
 
-    {
-        WiFiManager wm;
-
-        wm.setConnectTimeout(15);
-
-        wm.setConfigPortalTimeout(180);
-
-        if (!wm.autoConnect(
-                apName,
-                AP_PASSWORD)) {
-
-            Serial.println("[WiFi] Portal timeout");
-
-            // Tidak restart berulang.
-            // Relay tetap pada status terakhir.
-        }
-    }
-
-    WiFi.setAutoReconnect(true);
-
-    configTime(
-        0,
-        0,
-        "pool.ntp.org",
-        "time.google.com"
-    );
-
-    uint32_t lastWifiTry = millis();
     uint32_t lastMqttTry = millis() - MQTT_RETRY_MS;
 
     uint32_t lastDiagnostic = millis();
 
     for (;;) {
 
-        uint32_t now = millis();
+        wifiRecovery::heartbeat.store(millis());
+        const bool online = wifi.tick();
+        const uint32_t now = millis();
 
-        if (WiFi.status() != WL_CONNECTED) {
-
-            if (now - lastWifiTry >= WIFI_RETRY_MS) {
-
-                lastWifiTry = now;
-
-                Serial.println("[WiFi] Reconnecting");
-
-                WiFi.reconnect();
-            }
-
-        } else if (
+        if (online &&
             !mqttClient &&
             timeValid() &&
             now - lastMqttTry >= MQTT_RETRY_MS
@@ -838,6 +1118,7 @@ void setup() {
         readRelay() ? "ON" : "OFF"
     );
 
+    wifiRecovery::heartbeat.store(millis());
     if (xTaskCreate(
             networkTask,
             "ayukost-net",
@@ -850,7 +1131,7 @@ void setup() {
         Serial.println("[SYSTEM] Network task failed");
 
         // Output tetap dipertahankan.
-        // Tidak melakukan restart tanpa batas.
+        // Supervisor BENCH memantau heartbeat task.
     }
 }
 
@@ -859,6 +1140,8 @@ void setup() {
 // ==================================================
 
 void loop() {
+
+    wifiRecovery::supervise();
 
     // Disediakan untuk pengembangan:
     // - Feedback auxiliary contact
