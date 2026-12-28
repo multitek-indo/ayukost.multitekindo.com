@@ -95,7 +95,7 @@ finish() {
     exit "$code"
 }
 trap finish EXIT
-install -m 0644 app.py billing.py samples.py storage.py mqtt_service.py esp_simulator.py requirements.txt "$release/"
+install -m 0644 app.py bench_commands.py billing.py samples.py storage.py mqtt_service.py esp_simulator.py requirements.txt "$release/"
 install -d -m 0755 "$release/web"
 install -m 0644 web/* "$release/web/"
 python3 -m venv "$release/.venv"

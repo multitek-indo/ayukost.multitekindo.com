@@ -24,6 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 import samples
+import bench_commands
 import mqtt_service
 from mqtt_service import Bridge, read_config
 from storage import migrate
@@ -84,6 +85,7 @@ async def lifespan(app):
     migrate()
     reconcile()
     app.state.large_request = asyncio.Lock()
+    app.state.bench_lock = asyncio.Lock()
     app.state.bridge = Bridge()
     mqtt = asyncio.create_task(app.state.bridge.run())
     task = asyncio.create_task(tick())
@@ -145,6 +147,8 @@ async def security(req: Request, call_next):
 @app.exception_handler(RequestValidationError)
 async def invalid(req, exc):
     # Never echo validation inputs such as a broker password.
+    if req.url.path.endswith("/bench"):
+        return error(422, "Perintah BENCH tidak valid. Muat ulang detail perangkat.")
     if req.url.path == "/api/mqtt" or req.url.path.startswith("/api/mqtt/"):
         return error(422, "Periksa host MQTT, port 1–65535, TLS, akun dan format data perangkat.")
     return error(422, "Periksa isian, rentang tanggal, dan panjang kata sandi.")
@@ -514,7 +518,8 @@ def broker(req: Request):
         return dict(host=main["host"], port=main["port"], username=main["username"],
                     monitor_only=mqtt_service.MONITOR_ONLY,
                     tls=bool(main["tls"]), saved=bool(main["secret"]), active=bool(main["active"]),
-                    devices=[req.app.state.bridge.public_unit(u) for u in units])
+                    devices=[dict(req.app.state.bridge.public_unit(u), bench_revision=bench_commands.revision(u))
+                             for u in units])
 
 
 def broker_secret(data, current):
@@ -595,6 +600,60 @@ def probe(number: int, req: Request):
             raise HTTPException(409, "Broker belum terhubung. Tunggu atau periksa konfigurasi.")
         logger.info("Uji ping masuk antrean aktor=%s kamar=%02d", user["name"], number)
     return {"queued": True, "probe": token}
+
+
+class BenchCommand(Payload):
+    on: bool = Field(strict=True)
+    revision: str = Field(min_length=1, max_length=96)
+
+
+def check_bench(req, number, command):
+    with authorized(req, admin=True) as (con, user):
+        get_device(con, number)
+        unit = read_config(con)[1][number - 1]
+        if command.revision != bench_commands.revision(unit):
+            raise HTTPException(409, "Broker LAB tidak diizinkan atau konfigurasi berubah.")
+        status = req.app.state.bridge.status(unit)
+        if (unit["sample"] or unit["automatic"] or not status["online"]
+                or status["kind"] != "bench" or status["warning"]):
+            raise HTTPException(409, "Perlu papan BENCH online dalam mode pantau tanpa data contoh.")
+        return unit, user["name"]
+
+
+@app.post("/api/mqtt/{number}/bench")
+async def bench_command(number: int, command: BenchCommand, req: Request):
+    state = req.app.state
+    unit, actor = await asyncio.to_thread(check_bench, req, number, command)
+    if state.bench_lock.locked():
+        raise HTTPException(409, "Perintah LAB lain sedang berlangsung. Tunggu hasilnya.")
+    async with state.bench_lock:
+        async def recheck():
+            # Revalidate the session, room and profile after the live ping.
+            current, current_actor = await asyncio.to_thread(check_bench, req, number, command)
+            if current != unit or actor != current_actor:
+                raise HTTPException(409, "Sesi atau konfigurasi berubah. Buka ulang detail kamar.")
+            if await req.is_disconnected():
+                raise HTTPException(409, "Permintaan uji dibatalkan.")
+
+        logger.info("BENCH mulai aktor=%s kamar=%02d on=%s", actor, number, command.on)
+        try:
+            async with asyncio.timeout(30):
+                result = await bench_commands.send(unit, command.on, state.bridge.tls, recheck)
+        except HTTPException:
+            logger.warning("BENCH dibatalkan aktor=%s kamar=%02d", actor, number)
+            raise
+        except bench_commands.BenchError as exc:
+            logger.warning("BENCH gagal aktor=%s kamar=%02d", actor, number)
+            raise HTTPException(502, str(exc)) from None
+        except TimeoutError:
+            logger.warning("BENCH timeout aktor=%s kamar=%02d", actor, number)
+            raise HTTPException(504, "Waktu habis. Status belum pasti. Uji balasan sebelum mengulang.") from None
+        except Exception as exc:
+            logger.warning("BENCH terputus aktor=%s kamar=%02d jenis=%s", actor, number, type(exc).__name__)
+            raise HTTPException(502, "ACK belum terkonfirmasi. Periksa broker dan papan LAB.") from None
+        logger.info("BENCH ACK aktor=%s kamar=%02d on=%s id=%s", actor, number, command.on, result["id"])
+        state.bridge.probe(unit)
+        return {"room": number, "device": unit["device"], **result}
 
 
 @app.put("/api/mqtt/{number}/mode")
