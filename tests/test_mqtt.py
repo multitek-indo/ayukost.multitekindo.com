@@ -45,6 +45,29 @@ class BrokerSettings(APIBase):
             self.assertNotIn("tanggal", response.text)
         self.assertFalse(self.http.get("/api/mqtt").json()["active"])
 
+    def test_manual_probe_access_and_no_persistent_changes(self):
+        endpoint = "/api/mqtt/59/test"
+        self.assertEqual(self.http.post(endpoint, json={}).status_code, 409)
+        self.assertEqual(self.http.post("/api/mqtt/61/test", json={}).status_code, 404)
+        with storage.db() as con:
+            before = list(con.iterdump())
+        with patch.object(mqtt.Bridge, "probe", return_value="test-token") as probe:
+            with patch.object(mqtt, "MONITOR_ONLY", True), self.assertLogs("uvicorn.error") as logs:
+                reply = self.http.post(endpoint, json={})
+            self.assertEqual(reply.json(), {"queued":True, "probe":"test-token"})
+            self.assertIn("aktor=admin kamar=59", logs.output[0])
+            self.assertNotIn("test-token", logs.output[0])
+            self.assertEqual(probe.call_args.args[0]["room"], 59)
+            with storage.db() as con:
+                self.assertEqual(before, list(con.iterdump()))
+            user = {"username":"operator", "password":secrets.token_urlsafe(20)}
+            self.assertEqual(self.http.post("/api/users", json=user).status_code, 200)
+            self.login(user["username"], user["password"])
+            self.assertEqual(self.http.post(endpoint, json={}).status_code, 403)
+            self.http.post("/api/logout", json={})
+            self.assertEqual(self.http.post(endpoint, json={}).status_code, 401)
+            probe.assert_called_once()
+
     def test_guard_blocks_saved_automatic_and_new_activation(self):
         with patch.object(mqtt, "MONITOR_ONLY", True):
             with storage.db(True) as con:

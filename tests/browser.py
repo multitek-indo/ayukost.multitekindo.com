@@ -15,6 +15,87 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import storage
 
 
+def manual_checks(page, url):
+    """Drive the UI against an explicit bench fixture. No external broker."""
+    snapshot = page.request.get(url + "/api/mqtt").json()
+    device = snapshot["devices"][58]  # empty room 59, no sample tenant
+    cell = page.locator('#deviceLive [data-id="59"][data-action="device"]')
+    start = page.locator('[data-action=startCheck]')
+    status = page.locator('#checkStatus')
+    close = page.locator('#dialog [data-action=close]')
+
+    def open_panel():
+        cell.click()
+        page.locator('[data-action=manualCheck]').click()
+        expect(page.locator('#manualCheck')).to_contain_text("ayukost-esp-59")
+
+    open_panel()
+    expect(start).to_be_disabled()
+    close.click()
+
+    device.update(configured=True, connected=True, online=True, reported=False, kind="bench",
+                  host="lab.example", seen=int(time.time()), probe_ok=True)
+    writes = []
+    stale_reads = []
+    scenario = "success"
+
+    def mqtt(route):
+        request = route.request
+        if request.method == "GET":
+            if scenario == "stale" and device["completed_probe"] == "old":
+                stale_reads.append(True)
+            route.fulfill(json=snapshot)
+            return
+        writes.append((request.method, request.url, request.post_data_json))
+        token = f"probe-{len(writes)}"
+        device.update(completed_probe=token, probe_ok=True, seen=int(time.time()))
+        if scenario == "stale":
+            device.update(completed_probe="old")
+        if scenario == "disconnect":
+            device.update(connected=False, online=False)
+        route.fulfill(json={"queued":True, "probe":token})
+
+    pattern = "**/api/mqtt**"
+    page.route(pattern, mqtt)
+    page.evaluate("pollDevices()")
+    expect(cell).to_have_attribute("title", "Kamar 59 · ESP32 uji online · Utama")
+    page.set_viewport_size({"width":360,"height":800})
+    open_panel()
+    start.click()
+    expect(start).to_be_disabled()
+    expect(status).to_contain_text("3/3 balasan cocok", timeout=15000)
+    expect(page.locator("#checkLog li")).to_have_count(3)
+    for key in ("on", "off"):
+        page.locator(f'[data-action=previewTarget][data-id={key}]').click()
+        expect(page.locator('#previewResult')).to_contain_text("Simulasi " + key.upper())
+    assert page.evaluate("dialog.scrollWidth<=dialog.clientWidth")
+    page.screenshot(path="previews/uji-manual.png", animations="disabled")
+    with page.expect_download() as report:
+        page.locator('[data-action=saveCheck]').click()
+    text = report.value.path().read_text()
+    assert "ayukost-esp-59" in text and "3/3" in text and "lab.example" not in text
+    expect(page.locator("#previewResult")).to_contain_text("Simulasi selesai", timeout=19000)
+    close.click()
+    scenario = "stale"
+    open_panel()
+    with page.expect_response(lambda r: r.url == url + "/api/mqtt" and bool(stale_reads)):
+        start.click()
+    expect(status).to_contain_text("Ping 1/3")
+    expect(page.locator("#checkLog li")).to_have_count(0)
+    expect(page.locator("#checkPreview")).to_be_hidden()
+    close.click()
+    scenario = "disconnect"
+    open_panel()
+    start.click()
+    expect(status).to_contain_text("Broker terputus")
+    expect(page.locator("#checkPreview")).to_be_hidden()
+    close.click()
+    assert writes == [("POST", url + "/api/mqtt/59/test", {})] * 5, writes
+    page.unroute(pattern, mqtt)
+    page.set_viewport_size({"width":1440,"height":980})
+    page.evaluate("pollDevices()")
+
+
 def exercise(browser, url, password, temporary):
     errors = []
     page = browser.new_page(viewport={"width": 1440, "height": 1000}, locale="id-ID")
@@ -164,6 +245,7 @@ def exercise(browser, url, password, temporary):
     expect(page.locator("#deviceLive .cell")).to_have_count(60)
     page.set_viewport_size({"width":1440,"height":980})
     shot("mqtt")
+    manual_checks(page, url)
     page.click('#deviceLive [data-id="60"][data-action="device"]')
     expect(page.locator("#deviceStatus")).to_contain_text("ayukost/v1/60/cmd")
     click("custom")

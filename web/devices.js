@@ -53,7 +53,7 @@ function mqttPage(b) {
       </section>
       <section class="panel deviceMap">
         <div class="panelTitle"><h2>Perangkat per kamar</h2><span class="badge planned">1 kamar · 1 ESP32</span></div>
-        <p>Pilih nomor kamar untuk menguji koneksi, mengatur broker khusus, atau mengaktifkan jadwal.</p>
+        <p>Pilih kamar untuk uji manual ESP32, pengaturan broker khusus, atau aktivasi jadwal.</p>
         <div id="deviceLive">${deviceCells()}</div>
         <small class="syncLabel" id="deviceSync">Diperbarui setiap 5 detik</small>
       </section>
@@ -89,15 +89,19 @@ function deviceStatus(d) {
     <span class="badge ${d.automatic?'active':'planned'}">${d.automatic?'Otomatis':'Pantau'}</span></div>
     <dl>${pair(d.custom?'Broker khusus':'Broker utama',d.host?esc(d.host)+':'+d.port:'—')}
       ${pair('Koneksi broker',d.connected?'Terhubung':d.configured?'Terputus':'Belum diatur')}
+      ${pair('Lokasi',esc(roomById(d.room)?.location || 'Belum diatur'))}
       ${pair('Target jadwal',powerLabel(d.target))}
       ${pair('Laporan perangkat',powerLabel(d.reported))}
       ${pair('Balasan terakhir',d.seen?messageTime(d.seen):'—')}
-      ${pair('ACK perintah',d.ack?messageTime(d.ack):'—')}</dl>
+      ${pair('ACK terakhir',d.ack?messageTime(d.ack):'—')}</dl>
+    <small>Laporan digital dan ACK tidak memastikan posisi kontak relay atau adanya tegangan.</small>
+    ${d.online && d.reported!==d.target ? '<p>Target jadwal berbeda dari laporan perangkat. Periksa mode dan koneksi.</p>':''}
     <div class="topics"><small>Perintah</small><code>${d.cmd}</code><small>Balasan</small><code>${d.state}</code></div>
     ${d.sample?'<p>Data contoh hanya dapat dipantau.</p>':''}
     ${d.online && d.kind!=='esp32'?'<p>Perangkat uji hanya dapat dipantau. Mode otomatis memerlukan ESP32 fisik.</p>':''}
+    <button class="primary wide" ${action('manualCheck',d.room)}>Uji manual ESP32</button>
     <div class="actions"><button class="secondary" ${action('probe',d.room)} ${d.connected?'':'disabled'}>Uji balasan</button>
-    <button class="${d.automatic?'dangerText':'primary'}" ${action('modeConfirm',d.room)}
+    <button class="${d.automatic?'dangerText':'secondary'}" ${action('modeConfirm',d.room)}
       ${!d.automatic&&(mqttData.monitor_only||!d.online||d.kind!=='esp32'||d.sample)?'disabled':''}>${d.automatic?'Hentikan otomatis':'Aktifkan otomatis'}</button></div>`;
 }
 function deviceDialog(d) {
@@ -114,12 +118,13 @@ function deviceSettings(d) {
     </form>`);
 }
 async function pollDevices() {
-  if (!data?.user.admin || page!=='mqtt' || busy || loadingDevices || document.hidden || !$('#deviceLive')) return;
+  if (!data?.user.admin || page!=='mqtt' || busy || loadingDevices || document.hidden || !$('#deviceLive')
+      || (dialog.open && !$('#deviceStatus'))) return;
   const serial=ticket;
   const host=$('#deviceLive');
   loadingDevices=true;
   try {
-    const result=await api('mqtt');
+    const result=await api('mqtt','GET',{},AbortSignal.timeout(10000));
     if (serial!==ticket || busy || page!=='mqtt' || !host.isConnected) return;
     // Keep configuration fields and the pending confirmation untouched.
     if (dialog.open && !$('#deviceStatus')) return;
@@ -133,6 +138,10 @@ async function pollDevices() {
       const unit=currentDevice(detail.dataset.number);
       detail.innerHTML=deviceStatus(unit);
       const probe=$('#probeResult');
+      if (probe?.dataset.stale) {
+        probe.textContent='Koneksi dasbor pulih. Ulangi uji untuk memeriksa balasan.';
+        delete probe.dataset.stale;
+      }
       if (probe?.dataset.token) {
         if (unit.completed_probe===probe.dataset.token) {
           probe.textContent=unit.probe_ok ? 'Balasan uji diterima · '+messageTime(unit.seen) : 'Uji gagal. Tidak ada balasan yang sesuai.';
@@ -144,8 +153,146 @@ async function pollDevices() {
       }
     }
   } catch {
+    if (serial!==ticket || !host.isConnected) return;
+    const detail=$('#deviceStatus');
+    if (detail) {
+      detail.querySelectorAll('button').forEach(b => b.disabled=true);
+      $('#probeResult').textContent='Status kedaluwarsa. Tunggu koneksi dasbor pulih.';
+      delete $('#probeResult').dataset.token;
+      $('#probeResult').dataset.stale='1';
+    }
     if ($('#brokerSummary')) $('#brokerSummary').textContent='Status broker belum dapat diperbarui.';
     if ($('#deviceSync')) $('#deviceSync').textContent='Koneksi dasbor terputus. Status terakhir mungkin kedaluwarsa.';
   } finally { loadingDevices=false; }
 }
 setInterval(pollDevices,5000);
+
+// A guided run uses only the existing read-only status and ping APIs.
+function manualDialog(d) {
+  const room=roomById(d.room);
+  const blocked=!d.connected ? 'Hubungkan broker dahulu.' :
+    d.automatic ? 'Uji terpandu hanya tersedia dalam mode pantau.' :
+    d.sample ? 'Kamar berisi data contoh. Pilih kamar uji tanpa data contoh.' : '';
+  modal('Uji manual · Kamar '+num(d.room), `<div id="manualCheck" data-room="${d.room}">
+    <dl>${pair('Lokasi',esc(room.location || 'Belum diatur'))}
+      ${pair('ID yang diharapkan',esc(d.device))}
+      ${pair('Mode',d.automatic?'Otomatis':'Pantau')}
+      ${pair('Target jadwal',powerLabel(d.target))}</dl>
+    <p>Cocokkan ID dan nomor kamar dengan label papan dan Serial Monitor. Tiga ping memeriksa jalur balasan tanpa mengirim perintah listrik.</p>
+    <button class="primary wide" ${action('startCheck',d.room)} ${blocked?'disabled':''}>ID sesuai · Mulai 3 ping</button>
+    <ol id="checkLog"></ol>
+    <div role="status" id="checkStatus">${blocked || 'Batas waktu 35 detik per ping. Tutup untuk menghentikan uji berikutnya.'}</div>
+    <section class="preview" id="checkPreview" hidden>
+      <strong>Simulasi target di layar</strong>
+      <p>Tidak mengirim ON/OFF ke papan. Mode, jadwal, dan pembayaran tetap.</p>
+      <div class="actions">
+        <button class="secondary" ${action('previewTarget','on')}>Simulasi ON</button>
+        <button class="secondary" ${action('previewTarget','off')}>Simulasi OFF</button>
+      </div>
+      <p id="previewResult" role="status"></p>
+    </section>
+    <button class="secondary wide" ${action('saveCheck',d.room)} hidden>Unduh hasil uji</button>
+  </div>`);
+}
+
+async function startManualCheck(d) {
+  const panel=$('#manualCheck');
+  if (!data?.user.admin || !panel || +panel.dataset.room!==d.room || panel.dataset.started) return;
+  panel.dataset.started='1';
+  panel.querySelector('[data-action=startCheck]').disabled=true;
+  const status=$('#checkStatus'), log=$('#checkLog');
+  const controller=new AbortController();
+  let timeout;
+  const stop=()=>controller.abort();
+  dialog.addEventListener('close',stop,{once:true});
+  const active=()=>dialog.open && panel.isConnected;
+  const signal=controller.signal;
+  const tokens=new Set();
+  let kind='';
+  try {
+    for (let i=1;i<=3;i++) {
+      const deadline=Date.now()+35000;
+      clearTimeout(timeout);
+      timeout=setTimeout(stop,35000);
+      const checkTime=()=>{
+        if (!active() || signal.aborted || Date.now()>=deadline) throw Error('Batas waktu terlewati.');
+      };
+      const readUnit=async()=>{
+        const snapshot=await api('mqtt','GET',{},signal);
+        checkTime();
+        const u=snapshot.devices.find(unit=>unit.room===d.room);
+        if (!u?.connected) throw Error('Broker terputus. Periksa jaringan dan izin topik.');
+        if (u.automatic || u.sample || u.device!==d.device || u.host!==d.host || u.port!==d.port ||
+            u.custom!==d.custom || u.version!==d.version || u.target!==d.target)
+          throw Error('Konfigurasi atau jadwal berubah. Buka kembali detail kamar.');
+        return u;
+      };
+      status.textContent='Ping '+i+'/3 · Menunggu balasan…';
+      await readUnit();
+      const {probe}=await api('mqtt/'+d.room+'/test','POST',{},signal);
+      checkTime();
+      if (!probe || tokens.has(probe)) throw Error('Penanda ping tidak valid.');
+      tokens.add(probe);
+      while (true) {
+        await new Promise(resolve=>setTimeout(resolve,1200));
+        checkTime();
+        const unit=await readUnit();
+        if (unit.completed_probe!==probe) continue;
+        if (!unit.probe_ok || !unit.online || !unit.seen || typeof unit.reported!=='boolean')
+          throw Error('Balasan tidak terkonfirmasi. Cek daya, Wi-Fi, jam, ID dan ACL papan.');
+        if (!['esp32','bench','sim'].includes(unit.kind) || (kind && kind!==unit.kind))
+          throw Error('Jenis perangkat berubah. Periksa ID ganda dan topik.');
+        kind=unit.kind;
+        const entry=document.createElement('li');
+        entry.textContent=messageTime(unit.seen)+' · '+kindName(unit)+' · '+powerLabel(unit.reported);
+        log.append(entry);
+        break;
+      }
+    }
+    status.textContent='3/3 balasan cocok. '+(kind==='sim'?'Hanya simulator.':'Komunikasi teruji. Kontak relay dan tegangan belum diverifikasi.');
+    if (kind==='bench') $('#checkPreview').hidden=false;
+  } catch (err) {
+    if (active()) status.textContent='Uji dihentikan · '+log.children.length+'/3. '+
+      (signal.aborted?'Batas waktu terlewati. Periksa jaringan dan ulangi.':err.message);
+  } finally {
+    clearTimeout(timeout);
+    dialog.removeEventListener('close',stop);
+    if (active()) {
+      panel.querySelector('p').hidden=true;
+      panel.querySelector('[data-action=startCheck]').hidden=true;
+      panel.querySelector('[data-action=saveCheck]').hidden=false;
+    }
+  }
+}
+
+function previewTarget(id) {
+  const box=$('#checkPreview');
+  if (!box || box.hidden) return;
+  const result=$('#previewResult');
+  const target=powerLabel(currentDevice($('#manualCheck').dataset.room).target);
+  const simulated=id==='on'?'ON':'OFF';
+  const info=simulated===target?'Sesuai jadwal.':'Berbeda dari jadwal '+target+'.';
+  result.textContent='Simulasi '+simulated+' selama 15 detik · '+info;
+  const buttons=box.querySelectorAll('[data-action=previewTarget]');
+  buttons.forEach(b=>b.setAttribute('aria-pressed',b.dataset.id===id));
+  clearTimeout(box.timer);
+  box.timer=setTimeout(()=>{
+    result.textContent='Simulasi selesai. Target saat uji '+target+'.';
+    buttons.forEach(b=>b.setAttribute('aria-pressed','false'));
+  },15000);
+}
+
+function saveCheck(id) {
+  const panel=$('#manualCheck');
+  if (!panel || panel.dataset.room!==id || !data?.user.admin) return;
+  const lines=['Uji komunikasi · Kamar '+num(id)+' · '+currentDevice(id).device,
+    'Diunduh '+new Date().toISOString()+' · '+data.user.name,
+    'Target jadwal saat uji '+powerLabel(currentDevice(id).target),
+    ...Array.from(panel.querySelectorAll('li'),el=>el.textContent),$('#checkStatus').textContent,
+    'Uji ping saja. Tanpa perintah ON/OFF atau verifikasi listrik fisik.'];
+  const file=document.createElement('a');
+  file.href=URL.createObjectURL(new Blob([lines.join('\n')],{type:'text/plain;charset=utf-8'}));
+  file.download='uji-esp32-'+num(id)+'.txt';
+  file.click();
+  setTimeout(()=>URL.revokeObjectURL(file.href),30000);
+}

@@ -55,13 +55,14 @@ function showBrand(name, title) {
   document.querySelectorAll('[data-property]').forEach(el => el.textContent = brand);
   document.title = title+' · '+brand;
 }
+let brandRequest = 0;
 async function loadLoginBrand() {
-  const request = ++ticket;
+  const request = ++brandRequest;
   try {
     const response = await fetch('/api/branding', {cache:'no-store'});
     if (!response.ok) return;
     const {name} = await response.json();
-    if (!data && request===ticket && typeof name==='string') showBrand(name,'Masuk');
+    if (!data && request===brandRequest && typeof name==='string') showBrand(name,'Masuk');
   } catch { /* Keep the last known name and the sign-in form usable offline. */ }
 }
 function signedOut() {
@@ -83,11 +84,11 @@ function signedOut() {
   showBrand($('#login [data-property]').textContent, 'Masuk');
   loadLoginBrand();
 }
-async function api(path, method = 'GET', body = {}) {
+async function api(path, method = 'GET', body = {}, signal) {
   let response;
   try {
-    response = await fetch('/api/' + path, method === 'GET' ? {cache:'no-store'} : {
-      method, headers:{'Content-Type':'application/json','X-AyuKost':'1'}, body:JSON.stringify(body)
+    response = await fetch('/api/' + path, method === 'GET' ? {cache:'no-store',signal} : {
+      method, signal, headers:{'Content-Type':'application/json','X-AyuKost':'1'}, body:JSON.stringify(body)
     });
   } catch {
     throw Error('Koneksi terputus. Periksa data terbaru sebelum mencoba lagi.');
@@ -449,6 +450,10 @@ async function click(button) {
     case 'resetDone': dialog.close();return;
     case 'deviceFilter': deviceFilter=deviceFilter===id?'':id; $('#deviceLive').innerHTML=deviceCells(); return;
     case 'device': return deviceDialog(currentDevice(id));
+    case 'manualCheck': return manualDialog(currentDevice(id));
+    case 'startCheck': startManualCheck(currentDevice(id)); return;
+    case 'previewTarget': return previewTarget(id);
+    case 'saveCheck': return saveCheck(id);
     case 'custom': return deviceSettings(currentDevice(id));
     case 'inherit': return confirmBox('Gunakan broker utama','Hapus kredensial khusus dan kembali ke mode pantau untuk kamar ini?','doInherit',id,'Gunakan broker utama');
     case 'doInherit': await api('mqtt/'+id,'DELETE');return changed('Profil khusus dihapus.');

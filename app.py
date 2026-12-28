@@ -587,12 +587,13 @@ def inherit_profile(number: int, req: Request):
 
 @app.post("/api/mqtt/{number}/test")
 def probe(number: int, req: Request):
-    with authorized(req, admin=True) as (con, _):
+    with authorized(req, admin=True) as (con, user):
         get_device(con, number)
         unit = read_config(con)[1][number - 1]
         token = req.app.state.bridge.probe(unit)
         if not token:
             raise HTTPException(409, "Broker belum terhubung. Tunggu atau periksa konfigurasi.")
+        logger.info("Uji ping masuk antrean aktor=%s kamar=%02d", user["name"], number)
     return {"queued": True, "probe": token}
 
 
