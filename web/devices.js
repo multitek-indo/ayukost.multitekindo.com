@@ -93,19 +93,62 @@ function deviceStatus(d) {
       ${pair('Target jadwal',powerLabel(d.target))}
       ${pair('Laporan perangkat',powerLabel(d.reported))}
       ${pair('Balasan terakhir',d.seen?messageTime(d.seen):'—')}
-      ${pair('ACK terakhir',d.ack?messageTime(d.ack):'—')}</dl>
+      ${pair('ACK otomatis',d.ack?messageTime(d.ack):'—')}</dl>
     <small>Laporan digital dan ACK tidak memastikan posisi kontak relay atau adanya tegangan.</small>
-    ${d.online && d.reported!==d.target ? '<p>Target jadwal berbeda dari laporan perangkat. Periksa mode dan koneksi.</p>':''}
+    ${d.online && d.kind==='esp32' && d.reported!==d.target ? '<p>Target jadwal berbeda dari laporan perangkat. Periksa mode dan koneksi.</p>':''}
     <div class="topics"><small>Perintah</small><code>${d.cmd}</code><small>Balasan</small><code>${d.state}</code></div>
     ${d.sample?'<p>Data contoh hanya dapat dipantau.</p>':''}
-    ${d.online && d.kind!=='esp32'?'<p>Perangkat uji hanya dapat dipantau. Mode otomatis memerlukan ESP32 fisik.</p>':''}
-    <button class="primary wide" ${action('manualCheck',d.room)}>Uji manual ESP32</button>
+    ${d.online && d.kind!=='esp32'?'<p>Mode otomatis memerlukan ESP32 fisik.</p>':''}
+    <button class="secondary wide" ${action('manualCheck',d.room)}>Diagnostik · 3 ping</button>
     <div class="actions"><button class="secondary" ${action('probe',d.room)} ${d.connected?'':'disabled'}>Uji balasan</button>
     <button class="${d.automatic?'dangerText':'secondary'}" ${action('modeConfirm',d.room)}
       ${!d.automatic&&(mqttData.monitor_only||!d.online||d.kind!=='esp32'||d.sample)?'disabled':''}>${d.automatic?'Hentikan otomatis':'Aktifkan otomatis'}</button></div>`;
 }
+function benchBlock(d) {
+  if (mqttData.monitor_only) return 'Mode pantau server mengunci semua perintah ON/OFF.';
+  if (d.sample || d.automatic) return 'Pilih kamar tanpa data contoh dan tanpa otomatisasi.';
+  if (!d.online || !d.connected || d.warning) return 'Tunggu balasan BENCH yang valid.';
+  if (d.kind!=='bench') return 'Hanya untuk firmware BENCH di papan uji.';
+  if (!d.bench_revision) return 'Broker LAB belum diizinkan di server.';
+  return '';
+}
+
+function benchButtons(d) {
+  const reason=benchBlock(d);
+  const disabled=reason?'disabled':'';
+  return `<strong>Perintah MQTT · BENCH</strong>
+    <p>${reason || 'Satu perintah ke RAM papan uji. Jadwal sewa tetap.'}</p>
+    <div class="actions">
+      <button class="primary" ${action('benchOn',d.room)} ${disabled}>Kirim ON</button>
+      <button class="secondary" ${action('benchOff',d.room)} ${disabled}>Kirim OFF</button>
+    </div>`;
+}
+
+async function sendBench(d,on) {
+  const output=$('#benchResult');
+  if (!data?.user.admin || !output || benchBlock(d)) return;
+  const label=powerLabel(on);
+  if (!window.confirm(`Kirim ${label} ke ${d.device} (kamar ${num(d.room)})? Pastikan broker LAB terisolasi dan papan tanpa beban.`)) return;
+  const buttons=$('#benchButtons');
+  buttons.querySelectorAll('button').forEach(b=>b.disabled=true);
+  output.textContent='Menunggu ping dan ACK '+label+'…';
+  try {
+    const ack=await api('mqtt/'+d.room+'/bench','POST',{on,revision:d.bench_revision},AbortSignal.timeout(36000));
+    if (ack.room!==d.room || ack.device!==d.device || ack.on!==on || !ack.id)
+      throw Error('Balasan tidak sesuai dengan perintah.');
+    output.textContent='ACK BENCH '+label+' · '+messageTime(ack.at)+' · ID '+ack.id;
+  } catch (err) {
+    output.textContent='Belum terkonfirmasi. '+err.message;
+  } finally {
+    if (buttons.isConnected) buttons.innerHTML=benchButtons(d);
+  }
+}
+
 function deviceDialog(d) {
-  modal(`Kamar ${num(d.room)} · MQTT`,`<div id="deviceStatus" data-number="${d.room}">${deviceStatus(d)}</div>
+  modal(`Kamar ${num(d.room)} · MQTT`,`<section class="preview benchPanel">
+    <div id="benchButtons">${benchButtons(d)}</div>
+    <small id="benchResult" role="status"></small>
+    </section><div id="deviceStatus" data-number="${d.room}">${deviceStatus(d)}</div>
     <small id="probeResult" role="status"></small>
     <button class="link wide" ${action('custom',d.room)}>${icon('edit',16)}${d.custom?'Ubah':'Atur'} broker khusus</button>`);
 }
@@ -128,6 +171,7 @@ async function pollDevices() {
     if (serial!==ticket || busy || page!=='mqtt' || !host.isConnected) return;
     // Keep configuration fields and the pending confirmation untouched.
     if (dialog.open && !$('#deviceStatus')) return;
+    const previous=mqttData;
     mqttData=result;
     $('#mqttMetrics').innerHTML=deviceMetrics();
     $('#brokerSummary').textContent=brokerSummary(result);
@@ -136,6 +180,9 @@ async function pollDevices() {
     const detail=$('#deviceStatus');
     if (detail) {
       const unit=currentDevice(detail.dataset.number);
+      const old=previous.devices.find(d=>d.room===unit.room);
+      if (old?.bench_revision!==unit.bench_revision || old?.kind!==unit.kind) $('#benchResult').textContent='';
+      $('#benchButtons').innerHTML=benchButtons(unit);
       detail.innerHTML=deviceStatus(unit);
       const probe=$('#probeResult');
       if (probe?.dataset.stale) {
@@ -156,7 +203,7 @@ async function pollDevices() {
     if (serial!==ticket || !host.isConnected) return;
     const detail=$('#deviceStatus');
     if (detail) {
-      detail.querySelectorAll('button').forEach(b => b.disabled=true);
+      dialog.querySelectorAll('#benchButtons button, #deviceStatus button').forEach(b => b.disabled=true);
       $('#probeResult').textContent='Status kedaluwarsa. Tunggu koneksi dasbor pulih.';
       delete $('#probeResult').dataset.token;
       $('#probeResult').dataset.stale='1';
@@ -182,15 +229,6 @@ function manualDialog(d) {
     <button class="primary wide" ${action('startCheck',d.room)} ${blocked?'disabled':''}>ID sesuai · Mulai 3 ping</button>
     <ol id="checkLog"></ol>
     <div role="status" id="checkStatus">${blocked || 'Batas waktu 35 detik per ping. Tutup untuk menghentikan uji berikutnya.'}</div>
-    <section class="preview" id="checkPreview" hidden>
-      <strong>Simulasi target di layar</strong>
-      <p>Tidak mengirim ON/OFF ke papan. Mode, jadwal, dan pembayaran tetap.</p>
-      <div class="actions">
-        <button class="secondary" ${action('previewTarget','on')}>Simulasi ON</button>
-        <button class="secondary" ${action('previewTarget','off')}>Simulasi OFF</button>
-      </div>
-      <p id="previewResult" role="status"></p>
-    </section>
     <button class="secondary wide" ${action('saveCheck',d.room)} hidden>Unduh hasil uji</button>
   </div>`);
 }
@@ -250,7 +288,6 @@ async function startManualCheck(d) {
       }
     }
     status.textContent='3/3 balasan cocok. '+(kind==='sim'?'Hanya simulator.':'Komunikasi teruji. Kontak relay dan tegangan belum diverifikasi.');
-    if (kind==='bench') $('#checkPreview').hidden=false;
   } catch (err) {
     if (active()) status.textContent='Uji dihentikan · '+log.children.length+'/3. '+
       (signal.aborted?'Batas waktu terlewati. Periksa jaringan dan ulangi.':err.message);
@@ -263,23 +300,6 @@ async function startManualCheck(d) {
       panel.querySelector('[data-action=saveCheck]').hidden=false;
     }
   }
-}
-
-function previewTarget(id) {
-  const box=$('#checkPreview');
-  if (!box || box.hidden) return;
-  const result=$('#previewResult');
-  const target=powerLabel(currentDevice($('#manualCheck').dataset.room).target);
-  const simulated=id==='on'?'ON':'OFF';
-  const info=simulated===target?'Sesuai jadwal.':'Berbeda dari jadwal '+target+'.';
-  result.textContent='Simulasi '+simulated+' selama 15 detik · '+info;
-  const buttons=box.querySelectorAll('[data-action=previewTarget]');
-  buttons.forEach(b=>b.setAttribute('aria-pressed',b.dataset.id===id));
-  clearTimeout(box.timer);
-  box.timer=setTimeout(()=>{
-    result.textContent='Simulasi selesai. Target saat uji '+target+'.';
-    buttons.forEach(b=>b.setAttribute('aria-pressed','false'));
-  },15000);
 }
 
 function saveCheck(id) {

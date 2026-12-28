@@ -33,6 +33,8 @@ P0 menghalangi aktivasi fisik. P1 perlu diselesaikan sebelum memperluas pilot. P
 
 ## 3. Panduan uji Super Admin
 
+Catatan versi berikutnya — Simulasi lokal R01 di bawah diganti dengan [perintah BENCH di broker LAB terisolasi](MQTT.md#tombol-perintah-bench). Panel tiga ping kini bernama **Diagnostik · 3 ping**. Langkah berikut mendokumentasikan kondisi saat audit R01.
+
 1. Siapkan papan uji terpisah dari beban dan broker LAB yang terisolasi. Periksa [kontrak MQTT](MQTT.md), identitas, akun dan izin. Pastikan mode pantau, tanpa data contoh di kamar uji. Jangan mengubah konfigurasi produksi untuk menjalankan pengujian.
 2. Buka **Koneksi MQTT → nomor kamar → Uji manual ESP32**. Cocokkan ID di layar, label fisik, lokasi dan Serial Monitor. Pilih **ID sesuai · Mulai 3 ping**.
 3. Setiap ping memakai endpoint uji yang sudah ada. Antarmuka menunggu token penyelesaian yang sesuai, status online dan hasil positif. Batas 35 detik per langkah termasuk antrean dan pembaruan layar. Menutup dialog menghentikan langkah berikutnya. Ping yang telah masuk antrean bisa tetap selesai.

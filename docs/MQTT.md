@@ -22,7 +22,7 @@ Gunakan **satu** cara upgrade untuk instalasi yang sudah berjalan. Untuk LAB gun
   git log -1 --format='%H %s'
   bash deploy/upgrade.sh --preproduction
   systemctl is-active ayukost.service
-  for f in app.py mqtt_service.py storage.py esp_simulator.py web/dashboard.js web/devices.js; do
+  for f in app.py bench_commands.py mqtt_service.py storage.py esp_simulator.py web/dashboard.js web/devices.js; do
     cmp "$f" "/opt/ayukost/$f"
   done
   curl -fsS --noproxy '*' http://127.0.0.1:18960/api/health
@@ -138,7 +138,30 @@ runuser -u ayukost -- .venv/bin/python -B esp_simulator.py \
   --host mqtt.example.com --port 8883 --user simulator --first 1 --last 60
 ```
 
-Untuk uji satu kamar, set `--first 1 --last 1`. Jangan menjalankan simulator pada topik yang sama dengan ESP fisik. Pada port 443 dengan TLS, simulator juga menggunakan WSS `/mqtt`. Pastikan 60 kamar online dan uji balasan. Simulator dan perangkat bench hanya dapat dipantau. Server menolak aktivasi otomatis untuk keduanya. Hentikan simulator dengan Ctrl+C. Pengujian integrasi dalam CI memakai Mosquitto temporer dengan sertifikat uji dan 60 klien berbeda.
+Untuk uji satu kamar, set `--first 1 --last 1`. Jangan menjalankan simulator pada topik yang sama dengan ESP fisik. Pada port 443 dengan TLS, simulator juga menggunakan WSS `/mqtt`. Pastikan 60 kamar online dan uji balasan. Simulator hanya dapat dipantau. Perintah BENCH memerlukan broker LAB yang diizinkan secara eksplisit. Server menolak aktivasi otomatis untuk keduanya. Hentikan simulator dengan Ctrl+C. Pengujian integrasi dalam CI memakai Mosquitto temporer dengan sertifikat uji dan 60 klien berbeda.
+
+## Tombol perintah BENCH
+
+Buka **Super Admin → Koneksi MQTT → nomor kamar → Kirim ON / Kirim OFF**. Cocokkan ID di dialog dengan Serial Monitor dan konfirmasi perintah. Satu klik terkonfirmasi menghasilkan satu permintaan SET setelah ping baru. Tombol **Uji balasan** hanya mengirim ping. **Diagnostik · 3 ping** tetap tersedia secara terpisah. Tidak perlu mengubah sewa, pembayaran atau mengaktifkan mode otomatis.
+
+### Syarat LAB
+
+- Gunakan papan tanpa beban dan broker LAB terpisah yang tidak meneruskan pesan ke produksi. Pada firmware WSS gunakan `BENCH_MODE=true`. Controller fisik mengerti paket SET yang sama. Identitas BENCH saja tidak menjamin tidak ada penerima lain pada topik itu. Periksa ACL dan pastikan hanya satu papan berlangganan untuk setiap kamar uji.
+- Secara bawaan tombol terkunci. Hanya pada proses uji terisolasi, tetapkan `AYUKOST_BENCH_BROKER` ke satu host dan port TLS yang cocok dengan profil kamar. Contoh konfigurasi untuk unit systemd LAB terpisah dengan WSS pada port 443 atau gunakan port 8883 untuk TCP TLS.
+
+```ini
+[Service]
+Environment=AYUKOST_BENCH_BROKER=broker-lab.example:443
+```
+
+- Ganti contoh dengan alamat LAB yang sudah diverifikasi, tanpa skema atau jalur. Muat ulang konfigurasi dan mulai ulang hanya proses LAB setelah perubahan. Hapus variabel dan mulai ulang proses LAB untuk mengunci kembali. Jangan melepas pengunci pra-produksi untuk menjalankan uji ini. `AYUKOST_MONITOR_ONLY=1` selalu memblokir SET.
+- Profil perlu TLS, akun, password, izin publish cmd dan subscribe state. Sediakan satu koneksi tambahan sementara untuk klien `ayu-lab-*`. Kamar harus dalam mode pantau, tanpa data contoh, dengan balasan BENCH online. Server menolak simulator, mode perangkat keras, sesi non-admin, revisi yang berubah, dan permintaan bersamaan saat pengujian berjalan.
+
+### Hasil dan gangguan
+
+Balasan sukses menampilkan **ACK BENCH**, ON/OFF, waktu dan ID pesan. Cocokkan dengan Serial Monitor. ACK otomatis tetap terpisah. Firmware BENCH menyimpan status logis di RAM sampai perintah lain atau reset. Tidak ada timer pengembalian, perubahan mode atau perintah ulangan dari aplikasi. MQTT QoS 1 dapat mengantarkan pesan duplikat. Paket tanpa retain berlaku 12 detik. Batas waktu operasi aplikasi 30 detik.
+
+Jika ACK tidak diterima, hasil belum pasti. Periksa **Uji balasan** dan Serial Monitor sebelum memutuskan untuk mengulang. Menutup browser tidak membatalkan pesan yang sudah terbit. Periksa log layanan LAB untuk aktor, kamar, target dan hasil. Periksa waktu perangkat, topik dan ACL jika ping gagal. ACK BENCH tidak memverifikasi GPIO, kontak atau tegangan.
 
 ## ESP32 uji
 

@@ -29,12 +29,15 @@ def manual_checks(page, url):
         page.locator('[data-action=manualCheck]').click()
         expect(page.locator('#manualCheck')).to_contain_text("ayukost-esp-59")
 
-    open_panel()
+    cell.click()
+    expect(page.locator('[data-action=benchOn]')).to_be_disabled()
+    expect(page.locator('[data-action=benchOff]')).to_be_disabled()
+    page.locator('[data-action=manualCheck]').click()
     expect(start).to_be_disabled()
     close.click()
 
     device.update(configured=True, connected=True, online=True, reported=False, kind="bench",
-                  host="lab.example", seen=int(time.time()), probe_ok=True)
+                  host="lab.example", seen=int(time.time()), probe_ok=True, bench_revision="59:0:2:0")
     writes = []
     stale_reads = []
     scenario = "success"
@@ -47,6 +50,11 @@ def manual_checks(page, url):
             route.fulfill(json=snapshot)
             return
         writes.append((request.method, request.url, request.post_data_json))
+        if request.url.endswith("/bench"):
+            device["reported"] = request.post_data_json["on"]
+            route.fulfill(json={"room":59, "device":device["device"], "id":"a"*24,
+                                "at":int(time.time()), "on":device["reported"]})
+            return
         token = f"probe-{len(writes)}"
         device.update(completed_probe=token, probe_ok=True, seen=int(time.time()))
         if scenario == "stale":
@@ -60,21 +68,31 @@ def manual_checks(page, url):
     page.evaluate("pollDevices()")
     expect(cell).to_have_attribute("title", "Kamar 59 · ESP32 uji online · Utama")
     page.set_viewport_size({"width":360,"height":800})
+    cell.click()
+    page.once("dialog", lambda dialog: dialog.dismiss())
+    page.locator("[data-action=benchOn]").click()
+    assert not writes
+    for on in (True, False):
+        page.once("dialog", lambda dialog: dialog.accept())
+        page.locator("[data-action=benchOn]" if on else "[data-action=benchOff]").click()
+        expect(page.locator("#benchResult")).to_contain_text("ACK BENCH ON" if on else "ACK BENCH OFF")
+    assert writes == [("POST", url + "/api/mqtt/59/bench", {"on":on,"revision":"59:0:2:0"})
+                      for on in (True, False)]
+    writes.clear()
+    assert page.evaluate("dialog.scrollWidth<=dialog.clientWidth")
+    page.screenshot(path="previews/bench-command.png", animations="disabled")
+    close.click()
     open_panel()
     start.click()
     expect(start).to_be_disabled()
     expect(status).to_contain_text("3/3 balasan cocok", timeout=15000)
     expect(page.locator("#checkLog li")).to_have_count(3)
-    for key in ("on", "off"):
-        page.locator(f'[data-action=previewTarget][data-id={key}]').click()
-        expect(page.locator('#previewResult')).to_contain_text("Simulasi " + key.upper())
     assert page.evaluate("dialog.scrollWidth<=dialog.clientWidth")
     page.screenshot(path="previews/uji-manual.png", animations="disabled")
     with page.expect_download() as report:
         page.locator('[data-action=saveCheck]').click()
     text = report.value.path().read_text()
     assert "ayukost-esp-59" in text and "3/3" in text and "lab.example" not in text
-    expect(page.locator("#previewResult")).to_contain_text("Simulasi selesai", timeout=19000)
     close.click()
     scenario = "stale"
     open_panel()
@@ -82,13 +100,13 @@ def manual_checks(page, url):
         start.click()
     expect(status).to_contain_text("Ping 1/3")
     expect(page.locator("#checkLog li")).to_have_count(0)
-    expect(page.locator("#checkPreview")).to_be_hidden()
+    expect(page.locator("#benchButtons")).to_have_count(0)
     close.click()
     scenario = "disconnect"
     open_panel()
     start.click()
     expect(status).to_contain_text("Broker terputus")
-    expect(page.locator("#checkPreview")).to_be_hidden()
+    expect(page.locator("#benchButtons")).to_have_count(0)
     close.click()
     assert writes == [("POST", url + "/api/mqtt/59/test", {})] * 5, writes
     page.unroute(pattern, mqtt)
@@ -219,6 +237,9 @@ def exercise(browser, url, password, temporary):
     page.click("tbody tr button")
     click("end")
     click("vacate")
+    # Navigation is ignored while the checkout save is refreshing the room list.
+    expect(page.locator("#toast")).to_have_text("Sewa diakhiri.")
+    expect(page.locator("#roomData .emptyMsg")).to_have_text("Tidak ada kamar yang sesuai.")
     page.click('[data-action=nav][data-id=home]')
     expect(page.locator(".cell.empty")).to_have_count(60)
     click("simulation")

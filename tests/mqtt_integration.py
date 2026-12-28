@@ -100,6 +100,22 @@ async def exercise(port, password, admin):
             assert client.put("/api/mqtt/60/mode", json=mode).status_code == 409
             assert all(not node.commands for node in nodes)
             print("PASS three distinct bench pings, no SET, automatic mode blocked")
+            # Exercise real SET packets on the disposable broker only. Keep the
+            # simulator loop pumping while the ASGI handler waits for each ACK.
+            assert units[-1]["bench_revision"] is None
+            with patch.dict(os.environ, AYUKOST_BENCH_BROKER=f"127.0.0.1:{port}"):
+                bench = call("GET", "mqtt")["devices"][-1]
+                command = dict(revision=bench["bench_revision"], on=True)
+                ids = set()
+                for target in (True, False):
+                    ack = await asyncio.to_thread(call, "POST", "mqtt/60/bench", {**command, "on":target})
+                    assert ack["on"] is target and ack["room"] == 60 and ack["device"] == bench["device"]
+                    assert ack["id"] not in ids
+                    ids.add(ack["id"])
+                    await wait_for(lambda u: u[-1]["reported"] is target and not u[-1]["automatic"])
+                assert nodes[-1].commands == [True, False] and all(not n.commands for n in nodes[:-1])
+                assert not call("GET", "mqtt")["devices"][-1]["ack"]
+                print("PASS LAB SET ON and OFF, correlated bench ACKs on room 60 only")
             fixture_kind = "esp32"
             call("POST", "mqtt/60/test", {})
             await wait_for(lambda u: u[-1]["online"] and u[-1]["kind"] == "esp32")
@@ -111,7 +127,7 @@ async def exercise(port, password, admin):
             with patch.object(mqtt_service, "today", return_value=future):
                 await wait_for(lambda u: u[-1]["reported"] is False and u[-1]["ack"])
                 call("PUT", "mqtt/60/mode", dict(automatic=False, version=2, target=False))
-            assert nodes[59].commands == [True,False]
+            assert nodes[59].commands == [True,False,True,False]
             assert all(not x.commands for x in nodes[:59])
             print("PASS renewal ON -> due date OFF, two ACKs isolated to room 60")
             tasks[59].cancel()

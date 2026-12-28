@@ -452,5 +452,7 @@ aside .brand{overflow-wrap:anywhere;min-width:0}
 #manualCheck p,#checkStatus,#checkLog{font-size:13px}
 #checkLog{padding-left:20px;line-height:1.9;font-variant-numeric:tabular-nums}
 #checkStatus{background:var(--bg);border-radius:10px;padding:12px;overflow-wrap:anywhere}
-#checkPreview .secondary{background:var(--surface)}
-#checkPreview .secondary[aria-pressed=true]{background:var(--brand);color:white}
+.benchPanel{margin:0 0 14px}
+.benchPanel .actions{margin-top:10px}
+.benchPanel .secondary{background:var(--surface)}
+#benchResult:not(:empty){margin-top:10px;color:var(--ink);overflow-wrap:anywhere}
