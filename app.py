@@ -634,6 +634,13 @@ def management_text(value):
     return value
 
 
+@app.get("/api/branding")
+def login_branding():
+    # The login page is public. Never return the full settings or dashboard.
+    with db() as con:
+        return {"name": con.execute("SELECT name FROM property_settings WHERE id=1").fetchone()[0]}
+
+
 @app.get("/api/management/property")
 def property_settings(req: Request):
     with authorized(req) as (con, _):

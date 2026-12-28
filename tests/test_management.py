@@ -3,6 +3,22 @@ from test_ayukost import APIBase
 
 
 class Management(APIBase):
+    def test_public_branding_is_name_only(self):
+        name = 'Kos <Utama> & "Timur"'
+        self.assertEqual(self.http.put("/api/management/property", json={"name": name}).status_code, 200)
+        self.http.post("/api/logout", json={})
+        result = self.http.get("/api/branding")
+        self.assertEqual(result.json(), {"name": name})
+        self.assertEqual(result.headers["cache-control"], "no-store")
+        self.assertEqual(self.http.put("/api/branding", json={"name": "x"}).status_code, 405)
+        self.assertEqual(self.http.get("/api/management/property").status_code, 401)
+        self.assertEqual(self.http.put("/api/management/property", json={"name": "x"}).status_code, 401)
+        from PIL import Image
+        icon = self.http.get("/favicon.ico")
+        self.assertEqual(icon.status_code, 200)
+        self.assertIn("icon", icon.headers["content-type"])
+        self.assertEqual(Image.open(BytesIO(icon.content)).ico.sizes(), {(n, n) for n in (16,32,48,64)})
+
     def test_management_access(self):
         p = "/api/management/"
         self.assertEqual(self.http.put(p+"property", json={"name":"Uji Kos"}).status_code,200)
