@@ -587,12 +587,13 @@ def inherit_profile(number: int, req: Request):
 
 @app.post("/api/mqtt/{number}/test")
 def probe(number: int, req: Request):
-    with authorized(req, admin=True) as (con, _):
+    with authorized(req, admin=True) as (con, user):
         get_device(con, number)
         unit = read_config(con)[1][number - 1]
         token = req.app.state.bridge.probe(unit)
         if not token:
             raise HTTPException(409, "Broker belum terhubung. Tunggu atau periksa konfigurasi.")
+        logger.info("Uji ping masuk antrean aktor=%s kamar=%02d", user["name"], number)
     return {"queued": True, "probe": token}
 
 
@@ -632,6 +633,13 @@ def management_text(value):
     if any(ord(c) < 32 or ord(c) == 127 for c in value):
         raise HTTPException(400, "Teks mengandung karakter tidak valid.")
     return value
+
+
+@app.get("/api/branding")
+def login_branding():
+    # The login page is public. Never return the full settings or dashboard.
+    with db() as con:
+        return {"name": con.execute("SELECT name FROM property_settings WHERE id=1").fetchone()[0]}
 
 
 @app.get("/api/management/property")

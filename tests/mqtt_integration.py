@@ -35,11 +35,11 @@ async def exercise(port, password, admin):
     nodes = [SimulatedESP(n) for n in range(1, 61)]
     tasks = [asyncio.create_task(node.run("127.0.0.1", port, "qa", password, context)) for node in nodes]
     # Test-only wire identity emulation on the disposable broker.
-    physical_fixture = False
+    fixture_kind = None
 
     def fixture_dumps(reply, *args, **kwargs):
-        if physical_fixture and reply.get("room") == 60:
-            reply = {**reply, "kind": "esp32"}
+        if fixture_kind and reply.get("room") == 60:
+            reply = {**reply, "kind": fixture_kind}
         return json.dumps(reply, *args, **kwargs)
 
     codec = patch.object(esp_simulator, "json", SimpleNamespace(loads=json.loads, dumps=fixture_dumps))
@@ -88,7 +88,19 @@ async def exercise(port, password, admin):
             assert not call("GET", "mqtt")["devices"][-1]["automatic"]
             assert all(not node.commands for node in nodes)
             print("PASS simulator cannot enable automatic mode")
-            physical_fixture = True
+            fixture_kind = "bench"
+            tokens = set()
+            for _ in range(3):
+                token = call("POST", "mqtt/60/test", {})["probe"]
+                assert token not in tokens
+                tokens.add(token)
+                units = await wait_for(lambda u: u[-1]["completed_probe"] == token and u[-1]["probe_ok"])
+                assert units[-1]["kind"] == "bench" and units[-1]["reported"] is False
+                assert all(u["completed_probe"] != token for u in units[:-1])
+            assert client.put("/api/mqtt/60/mode", json=mode).status_code == 409
+            assert all(not node.commands for node in nodes)
+            print("PASS three distinct bench pings, no SET, automatic mode blocked")
+            fixture_kind = "esp32"
             call("POST", "mqtt/60/test", {})
             await wait_for(lambda u: u[-1]["online"] and u[-1]["kind"] == "esp32")
             call("PUT", "mqtt/60/mode", mode)

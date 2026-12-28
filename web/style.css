@@ -67,7 +67,10 @@ form>small{margin-top:6px}
 .password button{position:absolute;right:5px;top:3px}
 .password input{padding-right:45px}
 .brand{display:flex;align-items:center;gap:10px;font-size:25px;font-weight:750;letter-spacing:-.055em}
-.brand img{width:38px}
+.brand img{width:38px;flex:none}
+[data-property]{overflow-wrap:anywhere;min-width:0}
+.signin,.signin form,.signin small>span{min-width:0}
+.signin small{text-align:center}
 #login{display:grid;grid-template-columns:1.08fr 1fr;min-height:100vh;min-height:100dvh;background:var(--surface)}
 .cover{overflow:hidden;isolation:isolate;position:relative;padding:clamp(34px,5vw,85px);color:white;display:flex;
   flex-direction:column;background:radial-gradient(ellipse at 100% 90%,#2bb693,transparent 70%),linear-gradient(140deg,#06483f,#007d65)}
@@ -444,3 +447,10 @@ dd{font-weight:600;text-align:right}
 .cell:has(.roomLocation){flex-wrap:wrap;height:auto;min-height:60px;padding:4px}
 .cell .roomLocation{flex-basis:100%;text-align:center}
 aside .brand{overflow-wrap:anywhere;min-width:0}
+
+#manualCheck dd{max-width:58%;overflow-wrap:anywhere}
+#manualCheck p,#checkStatus,#checkLog{font-size:13px}
+#checkLog{padding-left:20px;line-height:1.9;font-variant-numeric:tabular-nums}
+#checkStatus{background:var(--bg);border-radius:10px;padding:12px;overflow-wrap:anywhere}
+#checkPreview .secondary{background:var(--surface)}
+#checkPreview .secondary[aria-pressed=true]{background:var(--brand);color:white}

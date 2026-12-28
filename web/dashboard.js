@@ -50,6 +50,21 @@ function toast(message) {
   $('#toast').hidden = false;
   toastTimer = setTimeout(() => $('#toast').hidden = true, 4200);
 }
+function showBrand(name, title) {
+  const brand = name || 'AyuKost';
+  document.querySelectorAll('[data-property]').forEach(el => el.textContent = brand);
+  document.title = title+' · '+brand;
+}
+let brandRequest = 0;
+async function loadLoginBrand() {
+  const request = ++brandRequest;
+  try {
+    const response = await fetch('/api/branding', {cache:'no-store'});
+    if (!response.ok) return;
+    const {name} = await response.json();
+    if (!data && request===brandRequest && typeof name==='string') showBrand(name,'Masuk');
+  } catch { /* Keep the last known name and the sign-in form usable offline. */ }
+}
 function signedOut() {
   ticket++;
   if (dialog.open) dialog.close();
@@ -66,13 +81,14 @@ function signedOut() {
   $('#loginForm [data-action="eye"]').setAttribute('aria-label','Tampilkan kata sandi');
   page='home'; cashStart=cashEnd=''; query=filter=''; eventRoom=0; layout='grid';
   theme({mode:'light',palette:'jade'});
-  document.title = 'Masuk · AyuKost';
+  showBrand($('#login [data-property]').textContent, 'Masuk');
+  loadLoginBrand();
 }
-async function api(path, method = 'GET', body = {}) {
+async function api(path, method = 'GET', body = {}, signal) {
   let response;
   try {
-    response = await fetch('/api/' + path, method === 'GET' ? {cache:'no-store'} : {
-      method, headers:{'Content-Type':'application/json','X-AyuKost':'1'}, body:JSON.stringify(body)
+    response = await fetch('/api/' + path, method === 'GET' ? {cache:'no-store',signal} : {
+      method, signal, headers:{'Content-Type':'application/json','X-AyuKost':'1'}, body:JSON.stringify(body)
     });
   } catch {
     throw Error('Koneksi terputus. Periksa data terbaru sebelum mencoba lagi.');
@@ -100,8 +116,7 @@ function nav() {
   $('#account').innerHTML = `<span class="avatar">${esc(name.slice(0,1).toUpperCase())}</span>
     <span><strong>${esc(name)}</strong><small>${admin?'Super admin':'Pengelola'}</small></span>`;
   $('#pageTitle').textContent = pages[page][0];
-  document.title = pages[page][0]+' · '+(data.property_name || 'AyuKost');
-  $('aside .brand').lastChild.textContent = data.property_name || 'AyuKost';
+  showBrand(data.property_name, pages[page][0]);
   $('.bell').classList.toggle('dot', attention().length > 0);
   $('#add').hidden = !['home','rooms'].includes(page);
   $('#add').disabled = !count('empty');
@@ -247,7 +262,7 @@ function cashForm(){
   modal('Tambah transaksi',`<form id="cashForm"><label>Tanggal<input type="date" name="day" required value="${data.today}"></label><label>Jenis<select name="direction"><option value="income">Pemasukan</option><option value="expense">Pengeluaran</option></select></label><label>Nominal rupiah<input type="number" name="amount" required min="1" max="1000000000000" step="1"></label><label>Kategori<input name="category" required maxlength="80"></label><label>Deskripsi<input name="description" maxlength="500"></label><button class="primary wide">Simpan transaksi</button></form>`);
 }
 function propertyPage(){
-  return `<section class="panel spacious"><h2>Nama kos</h2><form id="propertyForm"><label>Nama<input name="name" required maxlength="100" value="${esc(data.property_name)}"></label><button class="primary">Simpan nama</button></form></section>
+  return `<section class="panel spacious"><h2>Nama kos</h2><form id="propertyForm"><label>Nama<input name="name" required maxlength="100" value="${esc(data.property_name)}"></label><small>Nama ini ditampilkan secara publik pada halaman masuk dan tab browser.</small><button class="primary">Simpan nama</button></form></section>
   <section class="panel spacious"><h2>Lokasi kamar</h2><form id="locationForm"><div class="pair"><label>Kamar awal<input type="number" name="first" min="1" max="60" required value="1"></label><label>Kamar akhir<input type="number" name="last" min="1" max="60" required value="10"></label></div><label>Label lokasi<input name="label" maxlength="80" placeholder="LANTAI 1"></label><button class="primary">Simpan lokasi</button></form><div class="tableWrap"><table><thead><tr><th>Kamar</th><th>Lokasi</th></tr></thead><tbody>${data.rooms.map(r=>`<tr><td>${num(r.id)}</td><td>${esc(r.location||'—')}</td></tr>`).join('')}</tbody></table></div></section>`;
 }
 async function occupantForm(r){
@@ -435,6 +450,10 @@ async function click(button) {
     case 'resetDone': dialog.close();return;
     case 'deviceFilter': deviceFilter=deviceFilter===id?'':id; $('#deviceLive').innerHTML=deviceCells(); return;
     case 'device': return deviceDialog(currentDevice(id));
+    case 'manualCheck': return manualDialog(currentDevice(id));
+    case 'startCheck': startManualCheck(currentDevice(id)); return;
+    case 'previewTarget': return previewTarget(id);
+    case 'saveCheck': return saveCheck(id);
     case 'custom': return deviceSettings(currentDevice(id));
     case 'inherit': return confirmBox('Gunakan broker utama','Hapus kredensial khusus dan kembali ke mode pantau untuk kamar ini?','doInherit',id,'Gunakan broker utama');
     case 'doInherit': await api('mqtt/'+id,'DELETE');return changed('Profil khusus dihapus.');
@@ -673,6 +692,9 @@ dialog.addEventListener('close',()=>{
   if (data) theme(data.user);
   if (!dialog.open) dialog.innerHTML='';
 });
+document.addEventListener('visibilitychange',()=>{
+  if (!document.hidden && !data && !$('#login').hidden) loadLoginBrand();
+});
 setInterval(clock, 10000);
 setInterval(()=>{
   if (!data || document.hidden || dialog.open || busy || !['home','rooms','schedule'].includes(page)) return;
@@ -680,6 +702,6 @@ setInterval(()=>{
 },30000);
 refresh().catch(err=>{
   const unauth=err.message==='Silakan masuk kembali.';
-  signedOut();
+  if ($('#login').hidden) signedOut();
   if (!unauth) $('#loginForm .error').textContent=err.message;
 });
