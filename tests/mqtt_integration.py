@@ -30,7 +30,7 @@ def run(*args):
     subprocess.run(args, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-async def exercise(port, password, admin):
+async def exercise(port, password, admin, controller=None):
     context = ssl.create_default_context()
     nodes = [SimulatedESP(n) for n in range(1, 61)]
     tasks = [asyncio.create_task(node.run("127.0.0.1", port, "qa", password, context)) for node in nodes]
@@ -71,8 +71,15 @@ async def exercise(port, password, admin):
             assert all(d["kind"] == "sim" and d["reported"] is False for d in devices)
             assert all(not node.commands for node in nodes)
             print("PASS 60/60 distinct MQTT clients, TLS + auth, correlated response, monitor only")
+            probe = await asyncio.to_thread(call, "POST", "mqtt/60/diagnose", {})
+            assert all(probe[k] for k in ("connected","subscribed","published","reply","bridge"))
+            assert probe["kind"] == "sim" and probe["peers_online"] == 59
+            assert all(not node.commands for node in nodes)
+            print("PASS independent route diagnostic and 59 peers, no SET")
             call("PUT", "mqtt/60", {**profile, "password":secrets.token_hex(12)})
             await wait_for(lambda u: u[-1]["warning"] and not u[-1]["connected"] and u[0]["online"])
+            failure = await asyncio.to_thread(call, "POST", "mqtt/60/diagnose", {})
+            assert not failure["connected"] and not failure["published"] and not failure["reply"]
             print("PASS rejected credentials on independent profile 60")
             call("PUT", "mqtt/60", profile)
             await wait_for(lambda u: u[-1]["online"] and u[-1]["custom"] and u[0]["online"])
@@ -136,6 +143,31 @@ async def exercise(port, password, admin):
             await wait_for(lambda u: u[-1]["connected"] and not u[-1]["online"]
                            and u[-1]["reported"] is None and u[0]["online"], seconds=25)
             print("PASS missing ESP response marked offline while broker remains connected")
+            offline = await asyncio.to_thread(call, "POST", "mqtt/60/diagnose", {})
+            assert offline["connected"] and offline["published"] and not offline["reply"]
+            print("PASS broker reachable while board absent")
+            if controller:
+                # The simulator for room 60 is stopped. No synthetic identity for the controller.
+                import wss_host
+                fixture_kind = None
+                ready, commands = asyncio.Event(), []
+                tasks.append(asyncio.create_task(wss_host.run_board(controller, port, password, context, ready, commands)))
+                await asyncio.wait_for(ready.wait(), 10)
+                call("POST", "mqtt/60/test", {})
+                states = await wait_for(lambda u: u[-1]["online"] and u[-1]["kind"]=="bench")
+                assert states[-1]["reported"] is False
+                with patch.dict(os.environ, AYUKOST_BENCH_BROKER=f"127.0.0.1:{port}"):
+                    revision = call("GET","mqtt")["devices"][-1]["bench_revision"]
+                    expected = []
+                    for value in (True, False):
+                        ack = await asyncio.to_thread(call, "POST", "mqtt/60/bench", dict(revision=revision,on=value))
+                        expected.append((ack["id"],value))
+                        assert commands == expected and ack["on"] is value
+                        check = await asyncio.to_thread(call, "POST", "mqtt/60/diagnose", {})
+                        assert check["reply"] and check["kind"]=="bench" and check["on"] is value
+                        assert check["id"] != ack["id"]
+                    assert all(not node.commands for node in nodes[:-1])
+                    print("PASS API -> WSS -> Arduino ZIP 1.0.1 C++ handlers -> ACK + readback ON/OFF, room 60 only")
     finally:
         for t in tasks:
             t.cancel()
@@ -150,6 +182,10 @@ if __name__ == "__main__":
     wss = parser.parse_args().wss
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp)
+        controller = None
+        if wss:
+            import wss_host
+            controller = wss_host.build(base)
         storage.ROOT = base / "database"
         admin, secret = secrets.token_hex(20), secrets.token_hex(18)
         storage.init(admin)
@@ -195,7 +231,7 @@ if __name__ == "__main__":
             time.sleep(.5)
             print("Testing WSS /mqtt" if wss else "Testing MQTT over TLS", flush=True)
             with patch.object(mqtt_service, "MQTT_WSS_PORT", port if wss else 443):
-                asyncio.run(exercise(port, secret, admin))
+                asyncio.run(exercise(port, secret, admin, controller))
         finally:
             subprocess.run(["docker", "stop", "-t", "2", name], check=False)
             proc.wait(timeout=10)

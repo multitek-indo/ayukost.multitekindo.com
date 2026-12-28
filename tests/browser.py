@@ -37,7 +37,7 @@ def manual_checks(page, url):
     close.click()
 
     device.update(configured=True, connected=True, online=True, reported=False, kind="bench",
-                  host="lab.example", seen=int(time.time()), probe_ok=True, bench_revision="59:0:2:0")
+                  host="lab.example", seen=int(time.time())-2, probe_ok=True, bench_revision="59:0:2:0")
     writes = []
     stale_reads = []
     scenario = "success"
@@ -53,7 +53,15 @@ def manual_checks(page, url):
         if request.url.endswith("/bench"):
             device["reported"] = request.post_data_json["on"]
             route.fulfill(json={"room":59, "device":device["device"], "id":"a"*24,
-                                "at":int(time.time()), "on":device["reported"]})
+                                "at":int(time.time()), "on":device["reported"], "elapsed_ms":45})
+            return
+        if request.url.endswith("/diagnose"):
+            connected = scenario != "broker"
+            route.fulfill(json={"room":59, "device":device["device"], "at":int(time.time()),
+                                "connected":connected, "subscribed":connected, "published":connected,
+                                "bridge":scenario not in ("bridge","broker"), "peers":59, "peers_online":58,
+                                "reply":scenario in ("success","bridge"), "kind":"bench", "on":False,
+                                "elapsed_ms":80, "id":"b"*24 if connected else ""})
             return
         token = f"probe-{len(writes)}"
         device.update(completed_probe=token, probe_ok=True, seen=int(time.time()))
@@ -76,11 +84,36 @@ def manual_checks(page, url):
         page.once("dialog", lambda dialog: dialog.accept())
         page.locator("[data-action=benchOn]" if on else "[data-action=benchOff]").click()
         expect(page.locator("#benchResult")).to_contain_text("ACK BENCH ON" if on else "ACK BENCH OFF")
+        expect(page.locator("#deviceStatus")).to_contain_text("Menunggu pembaruan")
     assert writes == [("POST", url + "/api/mqtt/59/bench", {"on":on,"revision":"59:0:2:0"})
                       for on in (True, False)]
     writes.clear()
+    expect(page.locator("#benchResult")).to_contain_text("45 ms")
     assert page.evaluate("dialog.scrollWidth<=dialog.clientWidth")
     page.screenshot(path="previews/bench-command.png", animations="disabled")
+    trace = page.locator("#traceReport")
+    page.locator("[data-action=trace]").click()
+    expect(trace.locator(".active")).to_have_count(6)
+    expect(trace).to_contain_text("80 ms")
+    expect(trace).to_contain_text("ESP32 uji · OFF")
+    expect(trace).to_contain_text("GPIO dan relay fisik tidak diuji")
+    assert page.evaluate("dialog.scrollWidth<=dialog.clientWidth")
+    page.screenshot(path="previews/jalur-mqtt.png", animations="disabled")
+    scenario = "no-board"
+    page.locator("[data-action=trace]").click()
+    expect(trace).to_contain_text("Belum pasti")
+    expect(trace).to_contain_text("PUBACK")
+    expect(trace).not_to_contain_text("ESP32 uji · OFF")
+    scenario = "broker"
+    page.locator("[data-action=trace]").click()
+    expect(trace.locator(".empty")).to_have_count(3)
+    expect(trace).not_to_contain_text("PUBACK")
+    scenario = "bridge"
+    page.locator("[data-action=trace]").click()
+    expect(trace).to_contain_text("Koneksi rutin dasbor bermasalah")
+    assert writes == [("POST", url + "/api/mqtt/59/diagnose", {})] * 4, writes
+    scenario = "success"
+    writes.clear()
     close.click()
     open_panel()
     start.click()

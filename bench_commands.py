@@ -1,4 +1,4 @@
-"""One-shot diagnostics for an explicitly isolated LAB broker. No scheduling or retries."""
+"""One-shot PING diagnostics and isolated LAB commands. No scheduling or retries."""
 import asyncio
 import json
 import os
@@ -29,6 +29,7 @@ async def exchange(client, unit, target=None):
     packet = mqtt.Device(unit["room"])
     payload = packet.packet(target)
     request = packet.pending
+    started = time.monotonic()
     async with asyncio.timeout_at(packet.due):
         await client.publish(unit["cmd"], payload, qos=1, retain=False)
         async for msg in client.messages:
@@ -48,7 +49,8 @@ async def exchange(client, unit, target=None):
                 raise TimeoutError
             if target is not None and reply["on"] is not target:
                 raise BenchError("Status BENCH berbeda dari perintah. Periksa Serial Monitor.")
-            return {"id": request["id"], "on": reply["on"], "at": int(time.time())}
+            return {"id": request["id"], "on": reply["on"], "at": int(time.time()),
+                    "elapsed_ms": round((time.monotonic() - started) * 1000)}
     raise BenchError("Koneksi LAB berakhir tanpa balasan.")
 
 
@@ -65,6 +67,50 @@ async def send(unit, target, tls, recheck):
         codes = await client.subscribe(unit["state"], qos=1)
         if not codes or len(codes) != 1 or getattr(codes[0], "value", codes[0]) not in (0, 1):
             raise BenchError("Izin membaca topik balasan LAB ditolak.")
-        await exchange(client, unit)
+        try:
+            await exchange(client, unit)
+        except TimeoutError:
+            raise BenchError("Ping awal tidak terjawab tepat waktu. Perintah ON/OFF belum dikirim.") from None
         await recheck()
         return await exchange(client, unit, target)
+
+
+async def diagnose(unit, tls):
+    """Independent test of the configured route. Only one PING, never SET."""
+    result = {"connected": False, "subscribed": False, "published": False, "reply": False}
+    try:
+        async with asyncio.timeout(24):
+            password = cipher().decrypt(unit["secret"]).decode() if unit["secret"] else None
+            if unit["tls"] and tls is None:
+                raise BenchError("Konteks TLS belum siap. Tunggu koneksi server.")
+            async with aiomqtt.Client(
+                unit["host"], unit["port"], username=unit["username"] or None, password=password,
+                tls_context=tls if unit["tls"] else None, identifier="ayu-diag-" + secrets.token_hex(6),
+                timeout=6, max_queued_incoming_messages=16, **mqtt.mqtt_connection_options(unit)
+            ) as client:
+                result["connected"] = True
+                codes = await client.subscribe(unit["state"], qos=1)
+                if not codes or len(codes) != 1 or getattr(codes[0], "value", codes[0]) not in (0, 1):
+                    raise PermissionError
+                result["subscribed"] = True
+                device = mqtt.Device(unit["room"])
+                started = time.monotonic()
+                payload = device.packet()
+                result["id"] = device.pending["id"]
+                async with asyncio.timeout_at(device.due):
+                    await client.publish(unit["cmd"], payload, qos=1, retain=False)
+                    result["published"] = True
+                    async for msg in client.messages:
+                        if str(msg.topic) == unit["state"] and device.accept(msg.payload, msg.retain):
+                            result.update(reply=True, kind=device.kind, on=device.reported,
+                                          elapsed_ms=round((time.monotonic() - started) * 1000))
+                            return result
+                    raise ConnectionError
+    except BenchError as exc:
+        result["reason"] = str(exc)
+    except TimeoutError:
+        result["reason"] = ("Tidak ada balasan perangkat yang cocok sebelum batas waktu."
+                            if result["published"] else "Waktu tunggu jalur MQTT habis.")
+    except Exception as exc:
+        result["reason"] = mqtt.connection_error(exc)
+    return result

@@ -1,5 +1,7 @@
 # AyuKost · MQTT satu ESP32 per kamar
 
+Untuk demonstrasi dan penelusuran gangguan, ikuti [panduan diagnostik lapangan WSS 1.0.1](DIAGNOSTIK-LAPANGAN.md). Menu **Periksa jalur koneksi** hanya mengirim satu ping. Tombol ON/OFF tetap khusus LAB.
+
 ## Pra-produksi di VPS LAB
 
 Gunakan **satu** cara upgrade untuk instalasi yang sudah berjalan. Untuk LAB gunakan blok di bawah dengan `--preproduction`. Bagian berikutnya menjelaskan upgrade reguler. Keduanya memerlukan terminal interaktif root, Python 3.11+, checkout bersih dan jadwal pemeliharaan untuk restart singkat AyuKost. Jangan menjalankan installer baru di atas data lama.
