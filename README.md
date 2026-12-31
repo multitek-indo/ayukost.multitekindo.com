@@ -1,8 +1,10 @@
 # AyuKost
 
+**[Status perangkat R04 · VPS 1.2.4 dan ESP32 WSS 1.0.3](docs/MQTT-STATUS-R04.md)** · [Paket Arduino IDE](firmware/src/AyuKost_WSS_1.0.3_Arduino_IDE.zip)
+
 Dasbor 60 kamar × 900 VA, satu ESP32 per kamar. MQTT dua arah mendukung profil utama dan profil per kamar. Target mengikuti kalender WIB. Laporan perangkat dan target ditampilkan terpisah. Daya 900 VA adalah kapasitas nominal.
 
-**[Pra-produksi MQTT 1.2.2 di LAB](docs/MQTT.md#pra-produksi-di-vps-lab)** · [Hasil QA](https://github.com/multitek-indo/ayukost.multitekindo.com/actions/workflows/qa.yml)
+**[Pra-produksi MQTT 1.2.4 di LAB](docs/MQTT.md#pra-produksi-di-vps-lab)** · [Hasil QA](https://github.com/multitek-indo/ayukost.multitekindo.com/actions/workflows/qa.yml)
 
 **[Instalasi VPS produksi dan migrasi dari LAB](docs/VPS-PRODUKSI.md)** · [Catatan versi 1.2.1](docs/MANAGEMENT-V1.2.md)
 
@@ -41,7 +43,7 @@ curl -fsS --noproxy '*' http://127.0.0.1:18960/api/health
 sudo journalctl -u ayukost.service -n 30 --no-pager
 ```
 
-Hasil yang diharapkan adalah `active`, listener `127.0.0.1:18960`, dan `{"service":"ayukost","mode":"simulation","release":"mqtt-1","version":"1.2.2","monitor_only":false}`.
+Hasil yang diharapkan adalah `active`, listener `127.0.0.1:18960`, dan `{"service":"ayukost","mode":"simulation","release":"mqtt-1","version":"1.2.4","monitor_only":false}`.
 
 **Akses dari laptop**
 
@@ -89,7 +91,7 @@ Buka [http://127.0.0.1:18960](http://127.0.0.1:18960). Jika 18960 sudah digunaka
 | Tambah dan nonaktifkan pengelola, riwayat administrasi | Ya | Tidak |
 | Pengaturan broker dan muat/hapus data contoh secara massal | Ya | Tidak |
 
-Super admin mengatur host, port, pengguna, TLS, dan kata sandi di **Koneksi MQTT**. Simpan untuk menghubungkan perangkat dalam mode pantau. Aktivasi otomatis dilakukan terpisah per kamar. API tidak mengembalikan kata sandi. Saat tujuan berubah, masukkan ulang kata sandi atau hapus konfigurasi sebelumnya. Gunakan kredensial uji selama tahap ini.
+Super admin mengatur host, port, pengguna, TLS, dan kata sandi di **Koneksi MQTT**. Profil identik mempertahankan mode. Perubahan profil mengembalikan kamar pengikut ke Pantau setelah konfirmasi daftar AUTO yang terdampak. Aktivasi otomatis dilakukan terpisah per kamar. API tidak mengembalikan kata sandi. Saat tujuan berubah, masukkan ulang kata sandi atau hapus konfigurasi sebelumnya. Gunakan kredensial uji selama tahap ini.
 
 Kata sandi akun disimpan sebagai hash scrypt. Sesi berumur 8 jam. Aplikasi membatasi percobaan login dan perubahan kata sandi yang gagal secara global. Cookie menggunakan HttpOnly dan SameSite Strict. Instalasi awal dikhususkan untuk SSH port forwarding. Sebelum integrasi domain, ganti kata sandi uji, siapkan HTTPS, batasi host dengan `AYUKOST_HOSTS` dan aktifkan `AYUKOST_HTTPS=1` untuk cookie Secure. Lihat [panduan HTTPS dan Cloudflare Tunnel](docs/VPS-PRODUKSI.md).
 

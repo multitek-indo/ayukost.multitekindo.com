@@ -1,6 +1,6 @@
-# Pemulihan Wi-Fi AyuKost WSS 1.0.2
+# Pemulihan Wi-Fi AyuKost WSS 1.0.3
 
-Gunakan [ZIP Arduino IDE 1.0.2](../firmware/src/AyuKost_WSS_1.0.2_Arduino_IDE.zip) untuk ESP32 klasik. Sumber utamanya tetap [AyuKost V1.0.cpp](../firmware/src/AyuKost%20V1.0.cpp). Target PlatformIO `main.cpp` terpisah. Tidak diperlukan upgrade baru pada VPS yang sudah memakai PR #6.
+Gunakan [ZIP Arduino IDE 1.0.3](../firmware/src/AyuKost_WSS_1.0.3_Arduino_IDE.zip) untuk ESP32 klasik. Sumber utamanya tetap [AyuKost V1.0.cpp](../firmware/src/AyuKost%20V1.0.cpp). Target PlatformIO `main.cpp` terpisah. Gunakan [server 1.2.3](RELIABILITY-R03.md) sebelum menguji mode HARDWARE. Versi sebelumnya tidak mengirim ID sesi pada SET.
 
 ## Pemasangan satu papan LAB
 
@@ -25,13 +25,13 @@ Gunakan [ZIP Arduino IDE 1.0.2](../firmware/src/AyuKost_WSS_1.0.2_Arduino_IDE.zi
 | Profil tersedia namun tidak mendapat IP selama 5 menit | Hanya mode BENCH yang meminta restart penuh. Siklus berulang sampai berhasil. Mode hardware terus mencoba melalui radio. |
 | Task jaringan tidak memperbarui heartbeat selama 5 menit | Loop utama melaporkan kegagalan. Hanya BENCH yang melakukan restart. Mekanisme ini memerlukan loop utama tetap berjalan. Jika task macet di mode hardware, diperlukan penanganan teknisi. |
 
-Batas waktu diperiksa oleh task. Pemrosesan HTTP yang sedang berlangsung bisa menunda penutupan sampai fungsi pustaka kembali. NTP membuktikan jalur ke peladen waktu pada saat itu. Status broker tetap diperiksa secara terpisah. Ketika BENCH reboot, status relay simulasi kembali OFF. Logika relay hardware dan protokol MQTT tidak diubah.
+Batas waktu diperiksa oleh task. Pemrosesan HTTP yang sedang berlangsung bisa menunda penutupan sampai fungsi pustaka kembali. NTP membuktikan jalur ke peladen waktu pada saat itu. Status broker tetap diperiksa secara terpisah. Ketika BENCH reboot, status relay simulasi kembali OFF. Mode HARDWARE menunggu SET baru yang cocok dengan sesi sesudah boot. Selama server tidak terjangkau, keluaran setelah boot tetap OFF.
 
 ## Data dan pemulihan
 
-- `ayu_wifi/profile` menyimpan konfigurasi utama, `ayu_backup/profile` menyimpan konfigurasi utama sebelumnya. Firmware memeriksa ukuran, versi, tanda validasi dan CRC. Sebelum mengganti profil, firmware menulis dan membaca kembali cadangan bila diperlukan. Reconnect dan penggunaan cadangan rutin tidak merotasi profil. Ruang `ayukost` milik relay tetap terpisah.
+- `ayu_wifi/profile` menyimpan konfigurasi utama, `ayu_backup/profile` menyimpan konfigurasi utama sebelumnya. Firmware memeriksa ukuran, versi, tanda validasi dan CRC. Sebelum mengganti profil, firmware menulis dan membaca kembali cadangan bila diperlukan. Saat penyimpanan gagal, firmware mencoba lagi setelah 10, 30, dan 120 detik. Jika tetap gagal, ulangi konfigurasi setelah memeriksa NVS. Reconnect dan penggunaan cadangan rutin tidak merotasi profil. Ruang `ayukost` milik relay tetap terpisah.
 - CRC memeriksa kerusakan data. Firmware ini tidak menambahkan enkripsi NVS. Perlakukan papan, cadangan flash, dan header konfigurasi sebagai data privat. Kredensial Wi-Fi tidak dikirim lewat MQTT. Pada pergantian pemilik, perhatikan juga salinan lama di penyimpanan SDK.
-- Untuk kembali ke [1.0.1](../firmware/src/AyuKost_WSS_1.0.1_Arduino_IDE.zip), hentikan uji, gunakan header privat yang sesuai, lalu upload paket lama pada papan LAB. Versi lama memakai penyimpanan Wi-Fi SDK dan mungkin memerlukan konfigurasi ulang. Mengunggah versi lama tidak menghapus dua profil 1.0.2.
+- Untuk kembali ke [1.0.1](../firmware/src/AyuKost_WSS_1.0.1_Arduino_IDE.zip), hentikan uji, gunakan header privat yang sesuai, lalu upload paket lama pada papan LAB. Versi lama memakai penyimpanan Wi-Fi SDK dan mungkin memerlukan konfigurasi ulang. Mengunggah versi lama tidak menghapus dua profil 1.0.3.
 
 ## Uji penerimaan fisik sebelum perluasan
 

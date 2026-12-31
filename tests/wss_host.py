@@ -16,7 +16,7 @@ ARDUINO_JSON = "e03d8ae8857098b377fb5c95b9b2357ebf15ddff"  # v7.3.1
 def build(folder):
     firmware = HERE.parent / "firmware" / "src"
     source = (firmware / "AyuKost V1.0.cpp").read_bytes()
-    with ZipFile(firmware / "AyuKost_WSS_1.0.2_Arduino_IDE.zip") as archive:
+    with ZipFile(firmware / "AyuKost_WSS_1.0.3_Arduino_IDE.zip") as archive:
         assert archive.read("AyuKost_WSS/ayukost.cpp") == source, "Arduino ZIP differs from controller"
     # Replace only platform includes/config and network startup. Include identity,
     # clock, message parsing, output logic, serialization and event dispatch verbatim.

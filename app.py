@@ -35,7 +35,7 @@ COOKIE = "ayukost_session"
 LIFETIME = 8 * 3600
 SECURE = os.getenv("AYUKOST_HTTPS") == "1"
 HOSTS = {h.strip().lower() for h in os.getenv("AYUKOST_HOSTS", "127.0.0.1,localhost").split(",") if h.strip()}
-VERSION = "1.2.2"
+VERSION = "1.2.4"
 WEB = Path(__file__).parent / "web"
 logger = logging.getLogger("uvicorn.error")
 
@@ -174,13 +174,18 @@ class ResetLogin(Credentials):
 
 
 class Automation(Payload):
-    automatic: bool
+    control_revision: str | None = Field(default=None, max_length=64)
+    automatic: bool = Field(strict=True)
     version: int = Field(ge=0, strict=True)
     target: bool
 
 
 class Version(Payload):
     version: int = Field(ge=0, strict=True)
+
+
+class Renewal(Version):
+    cash_amount: int | None = Field(default=None, ge=1, le=1000000000000, strict=True)
 
 
 class Lease(Version):
@@ -199,7 +204,11 @@ class Access(Payload):
     enabled: bool
 
 
-class Broker(Payload):
+class ProfileImpact(Payload):
+    confirm_rooms: list[int] | None = Field(default=None, max_length=60)
+
+
+class Broker(ProfileImpact):
     host: str = Field(min_length=1, max_length=300)
     port: int = Field(ge=1, le=65535, strict=True)
     username: str = Field(max_length=128)
@@ -438,17 +447,28 @@ def save_room(number: int, data: Lease, req: Request):
         label = "Mengubah sewa" if old["start"] else "Menambah penghuni"
         if old["sample"]:
             label += " (contoh)"
-        log(con, actor, f"{label} · tempo {new['due']} · kompensasi {data.grace} hari · putus {new['cutoff']}", number)
+        log(con, actor, f"{label} · {name} · masuk {data.start} · tempo {new['due']} · kompensasi {data.grace} hari · putus {new['cutoff']}", number)
     return {}
 
 
 @app.post("/api/rooms/{number}/extend")
-def extend(number: int, data: Version, req: Request):
+def extend(number: int, data: Renewal, req: Request):
     with changing(req, number, data) as (con, old, day, actor):
         if not old["start"] or old["paid"] >= 1200:
             raise HTTPException(400, "Periode ini tidak dapat diperpanjang.")
         con.execute("UPDATE rooms SET paid=paid+1 WHERE id=?", (number,))
-        log(con, actor, f"Pembayaran dikonfirmasi · tempo {old['due']} → {old['next_due']}", number)
+        # Expected lease version and cash row are in the same transaction.
+        cash = ""
+        if data.cash_amount is not None:
+            if old["sample"]:
+                raise HTTPException(409, "Data contoh tidak boleh dicatat ke kas.")
+            reference = f"renew:{number}:{old['version']}"
+            entry = con.execute("""INSERT INTO cashflow(day,direction,amount,category,description,actor,created_at,request_id)
+                VALUES(?, 'income', ?, 'Sewa', ?, ?, ?, ?)""",
+                (day.isoformat(), data.cash_amount, f"Kamar {number:02d} · periode sampai {old['next_due']}",
+                 actor, int(time.time()), reference))
+            cash = f" · kas #{entry.lastrowid}"
+        log(con, actor, f"Pembayaran dikonfirmasi · {old['tenant']}{cash} · tempo {old['due']} → {old['next_due']}", number)
         return {"due": old["next_due"], "cutoff": old["next_cutoff"]}
 
 
@@ -459,7 +479,7 @@ def end(number: int, data: Version, req: Request):
             raise HTTPException(400, "Kamar sudah kosong.")
         con.execute("UPDATE rooms SET tenant='',start=NULL,grace=0,paid=0,sample=0 WHERE id=?", (number,))
         con.execute("DELETE FROM occupant_profiles WHERE room=?", (number,))
-        log(con, actor, "Mengakhiri sewa dan mengosongkan kamar", number)
+        log(con, actor, f"Mengakhiri sewa dan mengosongkan kamar · {old['tenant']} · masuk {old['start']}", number)
     return {}
 
 
@@ -515,11 +535,12 @@ def access(name: str, data: Access, req: Request):
 def broker(req: Request):
     with authorized(req, admin=True) as (con, _):
         main, units = read_config(con)
+        bridge = req.app.state.bridge
+        devices = [dict(bridge.public_unit(u), bench_revision=bench_commands.revision(u)) for u in units]
         return dict(host=main["host"], port=main["port"], username=main["username"],
                     monitor_only=mqtt_service.MONITOR_ONLY,
                     tls=bool(main["tls"]), saved=bool(main["secret"]), active=bool(main["active"]),
-                    devices=[dict(req.app.state.bridge.public_unit(u), bench_revision=bench_commands.revision(u))
-                             for u in units])
+                    devices=devices, operations=bridge.overview(devices))
 
 
 def broker_secret(data, current):
@@ -533,31 +554,57 @@ def broker_secret(data, current):
     if data.password and not data.username:
         raise HTTPException(400, "Isi username untuk autentikasi MQTT.")
     if data.password:
-        return cipher().encrypt(data.password.encode())
+        from cryptography.fernet import InvalidToken
+        key = cipher()
+        if current["secret"]:
+            with suppress(InvalidToken):
+                if hmac.compare_digest(key.decrypt(current["secret"]), data.password.encode()):
+                    return current["secret"]
+        return key.encrypt(data.password.encode())
     if current["secret"] and (current["host"].lower() != data.host or not all(
             current[k] == getattr(data, k) for k in ("port", "username", "tls"))):
         raise HTTPException(400, "Masukkan ulang password saat mengubah tujuan atau hapus konfigurasi.")
     return current["secret"]
 
 
+def same_profile(row, data, secret):
+    return (row["host"].lower() == data.host and row["secret"] == secret
+            and all(row[k] == getattr(data, k) for k in ("port", "username", "tls")))
+
+
+def check_impact(con, data, room=None):
+    if room is None:
+        rows = con.execute("SELECT room FROM devices WHERE host='' AND automatic=1 ORDER BY room")
+    else:
+        rows = con.execute("SELECT room FROM devices WHERE room=? AND automatic=1", (room,))
+    affected = [r[0] for r in rows]
+    if affected != ((data.confirm_rooms if data else None) or []):
+        raise HTTPException(409, "Daftar kamar otomatis berubah. Muat ulang dan konfirmasi dampak profil.")
+
+
 @app.put("/api/mqtt")
 def save_broker(data: Broker, req: Request):
     with authorized(req, write=True, admin=True) as (con, user):
-        secret = broker_secret(data, con.execute("SELECT * FROM broker").fetchone())
+        current = con.execute("SELECT * FROM broker").fetchone()
+        secret = broker_secret(data, current)
+        if current["active"] and same_profile(current, data, secret):
+            return {"unchanged": True}
+        check_impact(con, data)
         con.execute("""UPDATE broker SET host=?,port=?,username=?,tls=?,secret=?,
                        active=1,revision=revision+1""",
                     (data.host, data.port, data.username, int(data.tls), secret))
-        con.execute("UPDATE devices SET automatic=0 WHERE host=''")
+        con.execute("UPDATE devices SET automatic=0,bound_board='',control_version=control_version+1 WHERE host=''")
         log(con, user["name"], "Menghubungkan broker utama dalam mode pantau")
     return {}
 
 
 @app.delete("/api/mqtt")
-def clear_broker(req: Request):
+def clear_broker(req: Request, data: ProfileImpact | None = None):
     with authorized(req, write=True, admin=True) as (con, user):
+        check_impact(con, data)
         con.execute("""UPDATE broker SET host='',port=8883,username='',tls=1,secret=NULL,
                        active=0,revision=revision+1""")
-        con.execute("UPDATE devices SET automatic=0 WHERE host=''")
+        con.execute("UPDATE devices SET automatic=0,bound_board='',control_version=control_version+1 WHERE host=''")
         log(con, user["name"], "Menghapus broker utama")
     return {}
 
@@ -572,20 +619,26 @@ def get_device(con, number):
 @app.put("/api/mqtt/{number}")
 def custom_profile(number: int, data: Broker, req: Request):
     with authorized(req, write=True, admin=True) as (con, user):
-        secret = broker_secret(data, get_device(con, number))
+        current = get_device(con, number)
+        secret = broker_secret(data, current)
+        if current["host"] and same_profile(current, data, secret):
+            return {"unchanged": True}
+        check_impact(con, data, number)
         con.execute("""UPDATE devices SET host=?,port=?,username=?,tls=?,secret=?,automatic=0,
-                       revision=revision+1 WHERE room=?""",
+                       revision=revision+1,bound_board='',control_version=control_version+1 WHERE room=?""",
                     (data.host, data.port, data.username, data.tls, secret, number))
         log(con, user["name"], f"Mengatur profil MQTT khusus kamar {number:02d}")
     return {}
 
 
 @app.delete("/api/mqtt/{number}")
-def inherit_profile(number: int, req: Request):
+def inherit_profile(number: int, req: Request, data: ProfileImpact | None = None):
     with authorized(req, write=True, admin=True) as (con, user):
-        get_device(con, number)
+        if not get_device(con, number)["host"]:
+            return {"unchanged": True}
+        check_impact(con, data, number)
         con.execute("""UPDATE devices SET host='',port=8883,username='',tls=1,secret=NULL,
-                       automatic=0,revision=revision+1 WHERE room=?""", (number,))
+                       automatic=0,revision=revision+1,bound_board='',control_version=control_version+1 WHERE room=?""", (number,))
         log(con, user["name"], f"Kamar {number:02d} kembali memakai broker utama")
     return {}
 
@@ -700,7 +753,13 @@ def automation(number: int, data: Automation, req: Request):
                 )
             if u["version"] != data.version or u["target"] != data.target:
                 raise HTTPException(409, "Jadwal berubah. Periksa kembali target kamar.")
-        con.execute("UPDATE devices SET automatic=? WHERE room=?", (data.automatic, number))
+            if status["warning"] or data.control_revision != mqtt_service.control_revision(u, status):
+                raise HTTPException(409, "Profil, sesi atau kondisi perangkat berubah. Periksa ulang kamar.")
+            if req.app.state.bridge.audit.paused:
+                raise HTTPException(409, "Pencatatan MQTT tertunda. Periksa penyimpanan.")
+        board = status.get("board", "") if data.automatic else ""
+        con.execute("""UPDATE devices SET automatic=?,bound_board=?,control_version=control_version+1
+                       WHERE room=?""", (data.automatic, board, number))
         log(con, user["name"], f"Kamar {number:02d} · MQTT " + ("otomatis" if data.automatic else "pantau"))
     return {}
 
@@ -818,7 +877,7 @@ def register_occupant(number: int, data: OccupantRegistration, req: Request):
             VALUES(?,?,?,?,?,?,?) ON CONFLICT(room) DO UPDATE SET
             phone=excluded.phone,address=excluded.address,family_name=excluded.family_name,
             family_phone=excluded.family_phone""", (number,name,start,*fields))
-        log(con, actor, "Memperbarui registrasi penghuni", number)
+        log(con, actor, f"Memperbarui registrasi penghuni · {name} · masuk {start}", number)
     return {}
 
 

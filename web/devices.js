@@ -6,10 +6,14 @@ const currentDevice = n => mqttData.devices.find(d => d.room === Number(n));
 const messageTime = seconds => new Date(seconds*1000).toLocaleString('id-ID',
   {day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',second:'2-digit',timeZone:'Asia/Jakarta'})+' WIB';
 const kindName = d => ({sim:'Simulator', bench:'ESP32 uji', esp32:'ESP32'})[d.kind] || 'Perangkat';
-const deviceState = d => !d.configured ? 'empty' : d.warning ? 'off' : d.online ? 'active' : 'grace';
-const deviceLabel = d => !d.configured ? 'Belum diatur' : d.warning || (d.online ?
-  kindName(d)+' online' : d.connected ? 'Menunggu balasan' : 'Menghubungkan');
-const summaryNames = {active:'Online',grace:'Menunggu',off:'Gangguan',empty:'Belum diatur'};
+const presenceLabels = {
+  online:['active','Online'], retrying:['grace','Mencoba ulang'], fault:['off','Gangguan'],
+  unseen:['empty','Belum terdeteksi'], unconfigured:['empty','Belum diatur']
+};
+// Older API responses may be briefly visible during a runtime rollback.
+const presenceOf = d => d.presence || (!d.configured?'unconfigured':d.warning?'fault':d.online?'online':'retrying');
+const deviceState = d => presenceLabels[presenceOf(d)][0];
+const deviceLabel = d => d.warning || (d.online ? kindName(d)+' online' : presenceLabels[presenceOf(d)][1]);
 
 function brokerFields(b) {
   return `<label>Host, IPv4 atau URL WSS<input required name="host" value="${esc(b.host)}" maxlength="300"
@@ -30,14 +34,44 @@ function brokerSummary(b) {
   const count=inherited.filter(d=>d.connected).length;
   const transport=b.tls && b.port===443?'WSS /mqtt':b.tls?'MQTT TLS':'MQTT lokal';
   const warning=inherited.find(d=>!d.connected && d.warning)?.warning;
-  const status=count ? 'Terhubung untuk '+count+' dari '+inherited.length+' kamar.' : warning ? '' : 'Menghubungkan…';
+  const status=count ? 'Langganan topik balasan diterima untuk '+count+' dari '+inherited.length+' kamar.' : warning ? '' : 'Menghubungkan…';
   return [transport+' · '+b.host+':'+b.port, status, warning].filter(Boolean).join(' ');
+}
+function affectedRooms(room) {
+  return mqttData.devices
+    .filter(d=>d.stored_automatic && (room ? d.room===Number(room) : !d.custom))
+    .map(d=>d.room);
+}
+function impactText(rooms) {
+  return rooms.length ? 'Perubahan profil akan mengembalikan '+rooms.length+
+    ' kamar ke Pantau ('+rooms.map(n=>num(n)).join(', ')+'). Output terakhir bisa tetap ON.' : '';
+}
+function operationSummary(b) {
+  const o=b.operations;
+  if (!o) return '';
+  const details=[
+    o.stale ? 'Pembaruan bridge tertunda' : 'Bridge diperbarui '+o.snapshot_age+' dtk lalu',
+    'AUTO tersimpan '+o.stored,
+    'AUTO offline '+o.offline_auto.length,
+    'Target berbeda '+o.mismatch.length,
+    'Timeout operasional '+(o.operational_timeouts ?? o.timeouts),
+    'Antrean log '+o.log_queue
+  ];
+  if (o.paused) details.push('SET otomatis ditahan karena pencatatan tertunda');
+  if (b.monitor_only && o.stored) details.push('Periksa AUTO tersimpan sebelum melepas pengunci');
+  const faults=b.devices.filter(d=>presenceOf(d)==='fault').length;
+  if (faults) details.unshift('Gangguan di '+faults+' kamar');
+  const warn=faults||o.stale||o.paused||o.offline_auto.length||o.mismatch.length||(b.monitor_only&&o.stored);
+  const totals=o.initial_timeouts==null?'':'<small>Ping awal tanpa balasan '+esc(o.initial_timeouts)+
+    ' · Total timeout sesi '+esc(o.timeouts)+' · Penghitung dimulai ulang saat kanal dibuat ulang.</small>';
+  return '<div class="'+(warn?'notice':'preview')+'">'+esc(details.join(' · '))+'</div>'+totals;
 }
 function mqttPage(b) {
   mqttData=b;
   deviceFilter='';
   return `${b.monitor_only?'<div class="notice">Pra-produksi · Hanya pantau dan uji balasan. Perintah ON/OFF dinonaktifkan di server.</div>':''}
     <section class="metrics mqttMetrics" id="mqttMetrics">${deviceMetrics()}</section>
+    <div id="operationSummary" role="status">${operationSummary(b)}</div>
     <div class="deviceLayout">
       <section class="panel">
         <div class="panelTitle"><h2>Broker utama</h2>${icon('wifi',22)}</div>
@@ -48,8 +82,8 @@ function mqttPage(b) {
           <button class="primary wide">${icon('wifi',17)}Simpan & hubungkan</button>
           ${b.host?`<button type="button" class="dangerText wide" ${action('deleteMqtt')}>Hapus broker utama</button>`:''}
         </form>
-        <div class="preview"><strong>Mode pantau saat disimpan</strong>
-          <p>Menyimpan broker utama menghentikan otomatisasi semua kamar yang mengikuti profil ini. Pengaturan khusus tetap berlaku.</p></div>
+        <div class="preview"><strong>Dampak perubahan profil</strong>
+          <p>Profil identik mempertahankan AUTO. Perubahan broker utama mengembalikan kamar pengikut ke Pantau. Profil khusus tetap berlaku.</p></div>
       </section>
       <section class="panel deviceMap">
         <div class="panelTitle"><h2>Perangkat per kamar</h2><span class="badge planned">1 kamar · 1 ESP32</span></div>
@@ -63,8 +97,8 @@ function deviceMetrics() {
   const units=mqttData.devices;
   const metrics=[
     ['mainMetric','Kamar terdaftar',units.length,'building','900 VA per kamar'],
-    ['planned','Broker tersambung',units.filter(d=>d.connected).length,'wifi','Kamar dengan jalur MQTT'],
-    ['active','Perangkat online',units.filter(d=>d.online).length,'check','Balasan diterima'],
+    ['planned','Topik balasan',units.filter(d=>d.connected).length,'wifi','Langganan diterima'],
+    ['active','Perangkat online',units.filter(d=>presenceOf(d)==='online').length,'check','Balasan tanpa gangguan'],
     ['grace','Mode otomatis',units.filter(d=>d.automatic).length,'bolt','Mengikuti jadwal sewa']
   ];
   return metrics.map(([key,title,value,ic,hint])=>`<div class="metric ${key}">
@@ -73,14 +107,19 @@ function deviceMetrics() {
 }
 function deviceCells() {
   const rows=mqttData.devices;
-  const legend=Object.entries(summaryNames).map(([k,title])=>`<button class="${k}" ${action('deviceFilter',k)}
-    aria-pressed="${deviceFilter===k}"><i></i>${title} <b>${rows.filter(d=>deviceState(d)===k).length}</b></button>`).join('');
-  const cells=rows.filter(d=>!deviceFilter||deviceState(d)===deviceFilter).map(d=>{
+  const countFor=k=>rows.filter(d=>presenceOf(d)===k).length;
+  const legend=Object.entries(presenceLabels)
+    .filter(([k])=>k!=='unconfigured'||countFor(k)||deviceFilter===k)
+    .map(([k,[color,title]])=>`<button class="${color}" ${action('deviceFilter',k)}
+    aria-pressed="${deviceFilter===k}"><i></i>${title} <b>${countFor(k)}</b></button>`).join('');
+  const cells=rows.filter(d=>!deviceFilter||presenceOf(d)===deviceFilter).map(d=>{
     const text=esc(`Kamar ${num(d.room)} · ${deviceLabel(d)} · ${d.custom?'Khusus':'Utama'}`);
     return `<button class="cell ${deviceState(d)} ${d.custom?'custom':''}" ${action('device',d.room)}
       aria-label="${text}" title="${text}">${num(d.room)}${icon(d.automatic?'bolt':d.configured?'wifi':'plus',15)}</button>`;
   }).join('');
-  return `<div class="legend">${legend}</div>${cells?`<div class="grid">${cells}</div>`:noData('Tidak ada perangkat dalam filter ini.')}
+  const guide=countFor('unseen') && (!deviceFilter||deviceFilter==='unseen') ?
+    '<p class="deviceHint">Belum terdeteksi berarti belum ada balasan yang cocok. Jika ESP32 sudah dipasang, pilih kamar lalu <strong>Periksa jalur koneksi</strong>.</p>' : '';
+  return `<div class="legend">${legend}</div>${guide}${cells?`<div class="grid">${cells}</div>`:noData('Tidak ada perangkat dalam filter ini.')}
     <div class="deviceNote"><span>${icon('bolt',15)}Otomatis</span><span>${icon('wifi',15)}Pantau</span><span><i></i>Broker khusus</span></div>`;
 }
 function deviceStatus(d,ack={}) {
@@ -96,17 +135,28 @@ function deviceStatus(d,ack={}) {
       ${pair('Lokasi',esc(roomById(d.room)?.location || 'Belum diatur'))}
       ${pair('Target jadwal',powerLabel(d.target))}
       ${pair('Laporan rutin',waiting?'Menunggu pembaruan':powerLabel(d.reported))}
-      ${pair('Waktu laporan rutin',!waiting && d.seen?messageTime(d.seen):'—')}
-      ${pair('ACK otomatis',d.ack?messageTime(d.ack):'—')}</dl>
-    <small>Laporan digital dan ACK tidak memastikan posisi kontak relay atau adanya tegangan.</small>
+      ${pair('Laporan terakhir sesi ini',!waiting && d.seen?messageTime(d.seen):'—')}
+      ${pair('Balasan pertama papan',d.first_reply_at?stamp(d.first_reply_at)+' WIB':'Belum tercatat')}
+      ${pair('Ping gagal beruntun',d.missed_pings??'—')}
+      ${pair('Ping awal tanpa balasan',d.initial_timeouts??'—')}
+      ${pair('Timeout operasional',d.initial_timeouts==null?'—':d.timeouts-d.initial_timeouts)}
+      ${pair('Firmware',esc(d.firmware||'Belum dilaporkan'))}
+      ${pair('ID papan',esc(d.board||'Belum dilaporkan'))}
+      ${pair('Kontak bantu',d.contact==null?'Belum terverifikasi':powerLabel(d.contact))}
+      ${pair('ACK otomatis terakhir',d.ack?messageTime(d.ack):'—')}</dl>
+    ${presenceOf(d)==='unseen'?'<p>Belum ada balasan yang cocok sejak pencatatan dimulai. Jika papan sudah terpasang, periksa daya, Wi-Fi, ID dan izin topik.</p>':''}
+    ${presenceOf(d)==='retrying'?'<p>Menunggu balasan baru. Dua ping beruntun tanpa balasan memicu status Gangguan.</p>':''}
+    <small>ACK mengonfirmasi output logis. Status kontak memerlukan input terpisah. Tegangan belum diukur.</small>
+    ${mqttData.monitor_only&&d.stored_automatic?'<p>AUTO tersimpan, terkunci oleh server.</p>':''}
     ${d.online && d.kind==='esp32' && d.reported!==d.target ? '<p>Target jadwal berbeda dari laporan perangkat. Periksa mode dan koneksi.</p>':''}
     <div class="topics"><small>Perintah</small><code>${d.cmd}</code><small>Balasan</small><code>${d.state}</code></div>
+    ${d.wifi_unsaved?'<p>Profil Wi-Fi belum tersimpan. Periksa NVS sebelum memutus daya.</p>':''}
     ${d.sample?'<p>Data contoh hanya dapat dipantau.</p>':''}
     ${d.online && d.kind!=='esp32'?'<p>Mode otomatis memerlukan ESP32 fisik.</p>':''}
     <button class="secondary wide" ${action('manualCheck',d.room)}>Diagnostik · 3 ping</button>
     <div class="actions"><button class="secondary" ${action('probe',d.room)} ${d.connected?'':'disabled'}>Uji balasan</button>
     <button class="${d.automatic?'dangerText':'secondary'}" ${action('modeConfirm',d.room)}
-      ${!d.automatic&&(mqttData.monitor_only||!d.online||d.kind!=='esp32'||d.sample)?'disabled':''}>${d.automatic?'Hentikan otomatis':'Aktifkan otomatis'}</button></div>`;
+      ${!d.stored_automatic&&(mqttData.monitor_only||!d.online||d.warning||d.kind!=='esp32'||d.sample)?'disabled':''}>${d.stored_automatic?'Hentikan otomatis':'Aktifkan otomatis'}</button></div>`;
 }
 function benchBlock(d) {
   if (mqttData.monitor_only) return 'Mode pantau server mengunci semua perintah ON/OFF.';
@@ -226,7 +276,7 @@ async function traceRoom(d) {
 
 function deviceSettings(d) {
   const initial = d.custom ? d : {host:d.host,port:d.port,username:'',tls:d.tls,saved:false};
-  modal('Broker khusus · Kamar '+num(d.room), `<p>Koneksi ini hanya digunakan oleh ${d.device}. Setelah disimpan, perangkat masuk mode pantau.</p>
+  modal('Broker khusus · Kamar '+num(d.room), `<p>Koneksi ini hanya digunakan oleh ${d.device}. Perubahan profil akan mengembalikan perangkat ke Pantau.</p>
     <form id="customForm" data-number="${d.room}">${brokerFields(initial)}
     <button class="primary wide">Simpan & hubungkan</button>
     ${d.custom?`<button class="dangerText wide" type="button" ${action('inherit',d.room)}>Kembali ke broker utama</button>`:''}
@@ -246,6 +296,7 @@ async function pollDevices() {
     const previous=mqttData;
     mqttData=result;
     $('#mqttMetrics').innerHTML=deviceMetrics();
+    $('#operationSummary').innerHTML=operationSummary(result);
     $('#brokerSummary').textContent=brokerSummary(result);
     host.innerHTML=deviceCells();
     $('#deviceSync').textContent='Diperbarui setiap 5 detik';
@@ -285,6 +336,7 @@ async function pollDevices() {
       delete $('#probeResult').dataset.token;
       $('#probeResult').dataset.stale='1';
     }
+    if ($('#operationSummary')) $('#operationSummary').textContent='Data operasi kedaluwarsa.';
     if ($('#brokerSummary')) $('#brokerSummary').textContent='Status broker belum dapat diperbarui.';
     if ($('#deviceSync')) $('#deviceSync').textContent=navigator.onLine===false?
       'Browser melaporkan offline. Periksa Wi-Fi atau data seluler.':'API dasbor tidak dapat dijangkau. Status broker dan papan belum dapat dipastikan.';

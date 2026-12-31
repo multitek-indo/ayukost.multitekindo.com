@@ -10,12 +10,18 @@
 #include <sys/time.h>
 
 constexpr int ROOM = 60, HIGH = 1, LOW = 0, OUTPUT = 1;
+constexpr int INPUT_PULLUP=2;
+struct { uint64_t getEfuseMac() { return 0x123456abcdefULL; } } ESP;
+uint32_t esp_random() { return 0x12345678; }
+uint32_t millis() { return 10000; }
 using gpio_num_t = int;
 void gpio_set_level(int, int) { std::abort(); }
 void digitalWrite(int, int) { std::abort(); }
 int digitalRead(int) { std::abort(); }
 void pinMode(int, int) { std::abort(); }
 struct Preferences {
+    bool isKey(const char*) { std::abort(); }
+    void end() { std::abort(); }
     bool begin(const char*, bool) { std::abort(); }
     uint64_t getULong64(const char*, uint64_t) { std::abort(); }
     size_t putULong64(const char*, uint64_t) { std::abort(); }

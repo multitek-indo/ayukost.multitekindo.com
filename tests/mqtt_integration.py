@@ -69,6 +69,7 @@ async def exercise(port, password, admin, controller=None):
             call("PUT", "mqtt", profile)
             devices = await wait_for(lambda units: len(units) == 60 and all(u["online"] for u in units))
             assert all(d["kind"] == "sim" and d["reported"] is False for d in devices)
+            assert all(d["presence"] == "online" and not d["first_reply_at"] for d in devices)
             assert all(not node.commands for node in nodes)
             print("PASS 60/60 distinct MQTT clients, TLS + auth, correlated response, monitor only")
             probe = await asyncio.to_thread(call, "POST", "mqtt/60/diagnose", {})
@@ -77,7 +78,8 @@ async def exercise(port, password, admin, controller=None):
             assert all(not node.commands for node in nodes)
             print("PASS independent route diagnostic and 59 peers, no SET")
             call("PUT", "mqtt/60", {**profile, "password":secrets.token_hex(12)})
-            await wait_for(lambda u: u[-1]["warning"] and not u[-1]["connected"] and u[0]["online"])
+            await wait_for(lambda u: u[-1]["presence"] == "fault" and u[-1]["warning"]
+                           and not u[-1]["connected"] and u[0]["online"])
             failure = await asyncio.to_thread(call, "POST", "mqtt/60/diagnose", {})
             assert not failure["connected"] and not failure["published"] and not failure["reply"]
             print("PASS rejected credentials on independent profile 60")
@@ -107,6 +109,8 @@ async def exercise(port, password, admin, controller=None):
             assert client.put("/api/mqtt/60/mode", json=mode).status_code == 409
             assert all(not node.commands for node in nodes)
             print("PASS three distinct bench pings, no SET, automatic mode blocked")
+            assert units[-1]["first_reply_at"] and units[-1]["presence"] == "online"
+            assert not any(u["first_reply_at"] for u in units[:-1])
             # Exercise real SET packets on the disposable broker only. Keep the
             # simulator loop pumping while the ASGI handler waits for each ACK.
             assert units[-1]["bench_revision"] is None
@@ -126,6 +130,7 @@ async def exercise(port, password, admin, controller=None):
             fixture_kind = "esp32"
             call("POST", "mqtt/60/test", {})
             await wait_for(lambda u: u[-1]["online"] and u[-1]["kind"] == "esp32")
+            mode["control_revision"] = call("GET", "mqtt")["devices"][-1]["control_revision"]
             call("PUT", "mqtt/60/mode", mode)
             call("POST", "rooms/60/extend", dict(version=1))
             await wait_for(lambda u: u[-1]["reported"] is True and u[-1]["ack"])
@@ -141,8 +146,12 @@ async def exercise(port, password, admin, controller=None):
             await asyncio.gather(tasks[59], return_exceptions=True)
             call("POST", "mqtt/60/test", {})
             await wait_for(lambda u: u[-1]["connected"] and not u[-1]["online"]
+                           and u[-1]["presence"] == "retrying" and u[-1]["missed_pings"] == 1
                            and u[-1]["reported"] is None and u[0]["online"], seconds=25)
-            print("PASS missing ESP response marked offline while broker remains connected")
+            call("POST", "mqtt/60/test", {})
+            await wait_for(lambda u: u[-1]["presence"] == "fault" and u[-1]["missed_pings"] >= 2
+                           and not u[-1]["online"] and all(i["online"] for i in u[:-1]), seconds=25)
+            print("PASS two lost replies trigger alarm and 59 peers stay online")
             offline = await asyncio.to_thread(call, "POST", "mqtt/60/diagnose", {})
             assert offline["connected"] and offline["published"] and not offline["reply"]
             print("PASS broker reachable while board absent")
@@ -156,6 +165,7 @@ async def exercise(port, password, admin, controller=None):
                 call("POST", "mqtt/60/test", {})
                 states = await wait_for(lambda u: u[-1]["online"] and u[-1]["kind"]=="bench")
                 assert states[-1]["reported"] is False
+                assert states[-1]["presence"] == "online" and states[-1]["missed_pings"] == 0
                 with patch.dict(os.environ, AYUKOST_BENCH_BROKER=f"127.0.0.1:{port}"):
                     revision = call("GET","mqtt")["devices"][-1]["bench_revision"]
                     expected = []
@@ -167,7 +177,7 @@ async def exercise(port, password, admin, controller=None):
                         assert check["reply"] and check["kind"]=="bench" and check["on"] is value
                         assert check["id"] != ack["id"]
                     assert all(not node.commands for node in nodes[:-1])
-                    print("PASS API -> WSS -> Arduino ZIP 1.0.2 C++ handlers -> ACK + readback ON/OFF, room 60 only")
+                    print("PASS API -> WSS -> Arduino ZIP 1.0.3 C++ handlers -> ACK + readback ON/OFF, room 60 only")
     finally:
         for t in tasks:
             t.cancel()

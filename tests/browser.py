@@ -15,6 +15,68 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import storage
 
 
+def presence_checks(page, url):
+    """Render 660 initial timeouts, then a mix of live, lost and faulty devices."""
+    snapshot = page.request.get(url + "/api/mqtt").json()
+    rows = snapshot["devices"]
+    snapshot.update(active=True, host="lab.example", port=443, tls=True, monitor_only=True)
+    for d in rows:
+        d.update(configured=True, connected=True, presence="unseen", host="lab.example",
+                 missed_pings=11, timeouts=11, initial_timeouts=11)
+    snapshot["operations"].update(timeouts=660, initial_timeouts=660, operational_timeouts=0)
+    writes = []
+    def mqtt(route):
+        if route.request.method != "GET":
+            writes.append(route.request.method)
+        route.fulfill(json=snapshot)
+
+    pattern = "**/api/mqtt**"
+    page.route(pattern, mqtt)
+    page.evaluate("pollDevices()")
+    live = page.locator("#deviceLive")
+    expect(live.locator(".cell.empty")).to_have_count(60)
+    expect(live.locator(".cell.off")).to_have_count(0)
+    expect(live).to_contain_text("Belum terdeteksi 60")
+    expect(page.locator("#brokerSummary")).to_contain_text("topik balasan diterima untuk 60 dari 60")
+    expect(page.locator("#operationSummary")).to_contain_text("Timeout operasional 0")
+    expect(page.locator("#operationSummary")).to_contain_text("Ping awal tanpa balasan 660")
+    page.screenshot(path="previews/mqtt-menunggu.png", full_page=True, animations="disabled")
+    rows[0].update(presence="online", online=True, seen=int(time.time()), kind="bench",
+                   first_reply_at=int(time.time()), reported=False, missed_pings=0)
+    rows[1].update(presence="retrying", missed_pings=1, timeouts=12)
+    rows[2].update(presence="fault", missed_pings=2, timeouts=13, warning="2 ping berturut-turut tanpa balasan.")
+    snapshot["operations"].update(timeouts=663, operational_timeouts=3)
+    page.evaluate("pollDevices()")
+    expect(live.locator(".cell.active")).to_have_count(1)
+    expect(live.locator(".cell.grace")).to_have_count(1)
+    expect(live.locator(".cell.off")).to_have_count(1)
+    expect(live.locator(".cell.empty")).to_have_count(57)
+    expect(page.locator("#operationSummary")).to_contain_text("Timeout operasional 3")
+    for width in (1440,360):
+        page.set_viewport_size({"width":width, "height":860})
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        page.screenshot(path=f"previews/mqtt-status-{width}.png", full_page=True, animations="disabled")
+    for name, number in (("retrying", "2"), ("fault", "3"), ("unseen", "4")):
+        button = live.locator(f'.legend [data-id="{name}"]')
+        button.click()
+        page.evaluate("pollDevices()")
+        expect(button).to_have_attribute("aria-pressed","true")
+        expect(live.locator(".cell").first).to_have_attribute("data-id", number)
+        button.click()
+    live.locator('.cell[data-id="4"]').click()
+    expect(page.locator("#deviceStatus")).to_contain_text("Belum ada balasan yang cocok")
+    expect(page.locator("[data-action=modeConfirm]")).to_be_disabled()
+    expect(page.locator("[data-action=benchOn]")).to_be_disabled()
+    assert page.evaluate("dialog.scrollWidth<=dialog.clientWidth")
+    page.locator('#dialog [data-action=close]').click()
+    assert not writes
+    page.unroute(pattern, mqtt)
+    page.set_viewport_size({"width":1440,"height":980})
+    page.evaluate("pollDevices()")
+    expect(live).to_contain_text("Belum diatur 60")
+    print("PASS presence, 660 initial misses, filters, mobile and no writes")
+
+
 def manual_checks(page, url):
     """Drive the UI against an explicit bench fixture. No external broker."""
     snapshot = page.request.get(url + "/api/mqtt").json()
@@ -36,7 +98,7 @@ def manual_checks(page, url):
     expect(start).to_be_disabled()
     close.click()
 
-    device.update(configured=True, connected=True, online=True, reported=False, kind="bench",
+    device.update(configured=True, connected=True, online=True, presence="online", reported=False, kind="bench",
                   host="lab.example", seen=int(time.time())-2, probe_ok=True, bench_revision="59:0:2:0")
     writes = []
     stale_reads = []
@@ -68,7 +130,7 @@ def manual_checks(page, url):
         if scenario == "stale":
             device.update(completed_probe="old")
         if scenario == "disconnect":
-            device.update(connected=False, online=False)
+            device.update(connected=False, online=False, presence="retrying")
         route.fulfill(json={"queued":True, "probe":token})
 
     pattern = "**/api/mqtt**"
@@ -224,10 +286,16 @@ def exercise(browser, url, password, temporary):
     assert photo.value.path().read_bytes() == Path("previews/lokasi-kamar.png").read_bytes()
     click("close")
     page.click('.cell[data-id="15"]')
+    click("extend")
+    page.fill("#renewalAmount", "825000")
+    click("paid")
+    expect(page.locator("#toast")).to_contain_text("Jatuh tempo baru")
+    page.click('.cell[data-id="15"]')
     click("end")
     click("vacate")
     expect(page.locator(".cell.empty")).to_have_count(60)
     page.click('[data-action=nav][data-id=cashflow]')
+    expect(page.locator("#cashRows")).to_contain_text("Kamar 15")
     click("cashAdd")
     page.fill("#cashForm [name=amount]", "850000")
     page.fill("#cashForm [name=category]", "Sewa")
@@ -296,9 +364,11 @@ def exercise(browser, url, password, temporary):
     click("menu")
     page.click('[data-action=nav][data-id=mqtt]')
     expect(page.locator("#brokerForm")).to_be_visible()
+    expect(page.locator("#operationSummary")).to_contain_text("AUTO tersimpan 0")
     expect(page.locator("#deviceLive .cell")).to_have_count(60)
     page.set_viewport_size({"width":1440,"height":980})
     shot("mqtt")
+    presence_checks(page, url)
     manual_checks(page, url)
     page.click('#deviceLive [data-id="60"][data-action="device"]')
     expect(page.locator("#deviceStatus")).to_contain_text("ayukost/v1/60/cmd")

@@ -458,7 +458,7 @@ async function click(button) {
     case 'saveCheck': return saveCheck(id);
     case 'custom': return deviceSettings(currentDevice(id));
     case 'inherit': return confirmBox('Gunakan broker utama','Hapus kredensial khusus dan kembali ke mode pantau untuk kamar ini?','doInherit',id,'Gunakan broker utama');
-    case 'doInherit': await api('mqtt/'+id,'DELETE');return changed('Profil khusus dihapus.');
+    case 'doInherit': await api('mqtt/'+id,'DELETE',{confirm_rooms:affectedRooms(id)});return changed('Profil khusus dihapus.');
     case 'probe': {
       const result=await api('mqtt/'+id+'/test','POST');
       const output=$('#probeResult');
@@ -470,14 +470,19 @@ async function click(button) {
     }
     case 'modeConfirm': {
       const d=currentDevice(id);
-      return confirmBox('Kamar '+num(id),d.automatic?
-        'Kembali ke pantau? Perintah baru dihentikan. Posisi perangkat terakhir tidak diubah.':
-        `Perangkat ${kindName(d)} melaporkan <b>${powerLabel(d.reported)}</b>. Server akan mengirim target <b>${powerLabel(d.target)}</b> jika berbeda, lalu mengikuti perubahan sewa dan jatuh tempo. Pastikan ID dan kamar sudah sesuai.`,
-        'doMode',id,d.automatic?'Hentikan otomatis':'Aktifkan otomatis',!d.automatic);
+      const stopping=d.stored_automatic;
+      confirmBox('Kamar '+num(id),stopping?
+        'Kembali ke Pantau? Perintah baru dihentikan. Posisi perangkat terakhir tidak diubah.':
+        'Papan '+esc(d.board||d.device)+' di '+esc(d.host)+' melaporkan <b>'+powerLabel(d.reported)+
+        '</b>. Target jadwal <b>'+powerLabel(d.target)+'</b>. Pastikan identitas dan lokasi kamar sudah sesuai.',
+        'doMode',id,stopping?'Hentikan otomatis':'Aktifkan otomatis',!stopping);
+      dialog.querySelector('[data-action=doMode]').dataset.request=JSON.stringify({
+        automatic:!stopping, version:d.version, target:d.target, control_revision:d.control_revision
+      });
+      return;
     }
     case 'doMode': {
-      const d=currentDevice(id);
-      await api('mqtt/'+id+'/mode','PUT',{automatic:!d.automatic,version:d.version,target:d.target});
+      await api('mqtt/'+id+'/mode','PUT',JSON.parse(button.dataset.request));
       return changed('Mode kamar '+num(id)+' diperbarui.');
     }
     case 'nav': return go(id);
@@ -497,13 +502,21 @@ async function click(button) {
         : r.start>data.today?'Target menjadi ON saat tanggal masuk.':'Target listrik menjadi ON.';
       return confirmBox('Konfirmasi pembayaran',`${label(r)} · ${esc(r.tenant)}<br><br>
         Pastikan pembayaran satu bulan telah diterima. Jatuh tempo berubah dari <b>${fmt(r.due)}</b> menjadi <b>${fmt(r.next_due)}</b>.
-        <br><br>${note}`,'paid',id,'Konfirmasi pembayaran');
+        <br><br>${note}${r.sample?'':'<br><br><label>Catat juga ke kas (Rp)<input id="renewalAmount" type="number" min="1" max="1000000000000" step="1" placeholder="Opsional"></label><small>Kosongkan bila sudah dicatat terpisah.</small>'}`,'paid',id,'Konfirmasi pembayaran');
     }
-    case 'end': return confirmBox('Akhiri sewa',`Kosongkan ${label(r)} milik ${esc(r.tenant)}? Target listrik akan menjadi OFF dan jadwal, profil, serta foto KTP penghuni dihapus. Riwayat tetap tersimpan.`,'vacate',id,'Akhiri sewa',true);
+    case 'end': return confirmBox('Akhiri sewa',`Kosongkan ${label(r)} milik ${esc(r.tenant)}? Target listrik akan menjadi OFF dan jadwal, profil, serta foto KTP penghuni dihapus. Riwayat tetap tersimpan.${r.device?.automatic?' Izin AUTO mengikuti kamar. Periksa balasan OFF sebelum serah terima.':''}`,'vacate',id,'Akhiri sewa',true);
     case 'paid':
-    case 'vacate':
-      await api(`rooms/${id}/${key==='paid'?'extend':'end'}`,'POST',{version:r.version});
-      return changed(key==='paid'?'Jatuh tempo baru · '+fmt(r.next_due):'Sewa diakhiri.');
+    case 'vacate': {
+      const payload={version:r.version};
+      const amount=$('#renewalAmount');
+      if (key==='paid' && amount) {
+        if (!amount.reportValidity()) return;
+        if (amount.value) payload.cash_amount=Number(amount.value);
+      }
+      await api('rooms/'+id+'/'+(key==='paid'?'extend':'end'),'POST',payload);
+      const checkout=r.device?.automatic?'Sewa diakhiri. Periksa laporan OFF.':'Sewa diakhiri.';
+      return changed(key==='paid'?'Jatuh tempo baru · '+fmt(r.next_due):checkout);
+    }
     case 'simulation': return demo();
     case 'loadSamples': await api('samples/load','POST'); return changed('52 kamar contoh siap diuji.');
     case 'clearSamples': return confirmBox('Bersihkan data contoh','Semua sewa bertanda contoh, termasuk perubahannya, akan dihapus. Sewa lainnya dan riwayat tetap tersimpan.','clearConfirmed','','Hapus contoh',true);
@@ -526,8 +539,8 @@ async function click(button) {
     case 'disable': return confirmBox('Nonaktifkan pengguna',`Semua sesi akun ${esc(id)} akan diakhiri.`,'revoke',id,'Nonaktifkan',true);
     case 'revoke':
     case 'enable': await api('users/'+id,'PUT',{enabled:key==='enable'}); return changed('Akses pengguna diperbarui.');
-    case 'deleteMqtt': return confirmBox('Hapus konfigurasi','Alamat dan kredensial broker akan dihapus dari konfigurasi aktif.','deleteConfirmed','','Hapus',true);
-    case 'deleteConfirmed': await api('mqtt','DELETE'); return changed('Konfigurasi dihapus.');
+    case 'deleteMqtt': return confirmBox('Hapus konfigurasi','Alamat dan kredensial broker akan dihapus. '+impactText(affectedRooms()),'deleteConfirmed','','Hapus',true);
+    case 'deleteConfirmed': await api('mqtt','DELETE',{confirm_rooms:affectedRooms()}); return changed('Konfigurasi dihapus.');
     case 'more': {
       const list = await api(`events?room=${eventRoom}&before=${id}`);
       if (list.length) $('#events').insertAdjacentHTML('beforeend',historyRows(list));
@@ -615,7 +628,11 @@ async function submit(form) {
     case 'brokerForm':
     case 'customForm': {
       const path=form.id==='brokerForm'?'mqtt':'mqtt/'+form.dataset.number;
-      await api(path,'PUT',{...inputs,host:inputs.host.trim(),port:+inputs.port,tls:!!inputs.tls});
+      const rooms=affectedRooms(form.dataset.number);
+      if (rooms.length && !window.confirm(impactText(rooms)+' Profil identik tidak mengubah mode. Lanjutkan?')) return;
+      const saved=await api(path,'PUT',{...inputs,host:inputs.host.trim(),port:+inputs.port,
+        tls:!!inputs.tls,confirm_rooms:rooms});
+      if (saved.unchanged) return changed('Profil identik. Mode kamar tetap.');
       return changed('Profil disimpan. Periksa status koneksi broker.');
     }
   }

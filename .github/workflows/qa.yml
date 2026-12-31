@@ -144,7 +144,7 @@ jobs:
       - name: Verify the shipped Arduino IDE sketch
         run: |
           python3 firmware/package_wss.py --check
-          unzip -q firmware/src/AyuKost_WSS_1.0.2_Arduino_IDE.zip -d "$RUNNER_TEMP/arduino"
+          unzip -q firmware/src/AyuKost_WSS_1.0.3_Arduino_IDE.zip -d "$RUNNER_TEMP/arduino"
       - name: Install ESP32 board and libraries
         run: |
           index=https://espressif.github.io/arduino-esp32/package_esp32_index.json

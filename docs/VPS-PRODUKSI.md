@@ -1,4 +1,6 @@
-# AyuKost 1.2.2 di VPS produksi
+# AyuKost 1.2.4 di VPS produksi
+
+Panduan terbaru tersedia di [Status MQTT per kamar dan pembaruan VPS 1.2.4](MQTT-STATUS-R04.md).
 
 Untuk VPS baru, ikuti bagian 1–3, lalu 5–7. Untuk membawa data LAB V1.2, tambahkan bagian 4 **sebelum** mengarahkan domain. Untuk memperbarui instalasi yang sudah aktif, langsung ke bagian 8. Jangan menjalankan installer awal di atas instalasi yang sudah ada.
 
@@ -56,7 +58,7 @@ sudo journalctl -u ayukost.service -n 40 --no-pager
 Harapkan `enabled`, `active`, satu listener di `127.0.0.1:18960`, dan respons berikut pada pemasangan kosong.
 
 ```json
-{"service":"ayukost","mode":"simulation","release":"mqtt-1","version":"1.2.2","monitor_only":false}
+{"service":"ayukost","mode":"simulation","release":"mqtt-1","version":"1.2.4","monitor_only":false}
 ```
 
 Untuk login pertama jalankan dari **laptop** setelah mengganti pengguna dan alamat SSH.

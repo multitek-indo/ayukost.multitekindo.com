@@ -28,3 +28,16 @@ class WifiRecovery(unittest.TestCase):
                                     f"-DTEST_BENCH={bench}", "-I", str(folder),
                                     str(ROOT / "tests/wifi_recovery_host.cpp"), "-o", str(exe)], check=True)
                     subprocess.run([str(exe)], timeout=10, check=True)
+
+    def test_hardware_boot_and_suback_recovery(self):
+        text = (ROOT / "firmware/src/AyuKost V1.0.cpp").read_text()
+        source = text[text.index("constexpr int RELAY ="):text.index("static bool sendResponse(")]
+        source += text[text.index("static void armSubscribeTimer()"):text.index("static esp_mqtt_client_handle_t startMqtt()")]
+        source = source.replace("constexpr bool BENCH_MODE = true;", "constexpr bool BENCH_MODE = false;")
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            (folder / "relay.inc").write_text(source)
+            executable = folder / "test"
+            subprocess.run(["g++", "-std=c++17", "-DAYUKOST_CONTACT_PIN=32", "-I", str(folder),
+                            str(ROOT / "tests/relay_recovery_host.cpp"), "-o", str(executable)], check=True)
+            subprocess.run([str(executable)], timeout=10, check=True)

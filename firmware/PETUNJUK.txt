@@ -1,4 +1,4 @@
-AyuKost WSS 1.0.2 · Wi-Fi ESP32 klasik · Multitek Indonesia
+AyuKost WSS 1.0.3 · Wi-Fi ESP32 klasik · Multitek Indonesia
 
 Gunakan satu ESP32 uji tanpa beban. BENCH_MODE=true. Perintah ON/OFF
 diuji di RAM dan kembali OFF saat reboot. GPIO 25 tidak digerakkan.
@@ -50,3 +50,16 @@ Jangan menghubungkan pengujian ini ke pengendali kamar berpenghuni.
    setelah 5 menit tanpa IP. Jika IP tersedia, gangguan internet atau
    broker tidak memicu reboot Wi-Fi. Uji ulang setelah daya diputus.
    Baca docs/ESP32-WIFI.md di repo untuk matriks penerimaan dan rollback.
+
+
+7. Perubahan 1.0.3
+   Gunakan server 1.2.3 sebelum uji perangkat. Setiap sesi MQTT punya
+   penanda baru. Pada mode HARDWARE, perintah SET harus cocok dengan sesi
+   dan keadaan setelah boot adalah OFF sampai ada SET yang sah. Kamar
+   aktif pun dapat tetap OFF bila server, NTP atau jaringan belum pulih.
+   Saat koneksi saja hilang, output tidak diubah. Belum ada kalender offline.
+   NVS mencoba kembali saat PING. Periksa alarm NVS_RELAY pada dasbor.
+   Umpan balik kontak opsional dinonaktifkan secara bawaan. Periksa panduan
+   docs/RELIABILITY-R03.md di GitHub sebelum pengujian perangkat.
+   Jangan menurunkan firmware pada rangkaian aktif. Versi lama dapat
+   memulihkan ON dari rekaman NVS lama.
