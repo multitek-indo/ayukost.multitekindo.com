@@ -36,6 +36,15 @@ with sqlite3.connect("file:/var/lib/ayukost/ayukost.sqlite3?mode=ro", uri=True) 
             raise SystemExit("Ada kamar otomatis. Tinjau dan hentikan otomatisasi secara terencana dahulu.")
 PYCODE
 }
+start_runtime() {
+    # An intentional cutover and its rollback can share the unit's start
+    # budget. Only retry a rate-limited start, once, on this unit alone.
+    if systemctl start ayukost.service; then return 0; fi
+    [[ $(systemctl show ayukost.service --property=Result --value) == start-limit-hit ]] || return 1
+    echo 'Batas start ayukost.service tercapai. Satu percobaan ulang saat pergantian versi.'
+    systemctl reset-failed ayukost.service
+    systemctl start ayukost.service
+}
 restore() {
     local dir=$1
     [[ "$dir" =~ ^/opt/ayukost-backup[.][A-Za-z0-9]{8}$ && -f "$dir/unit" && -f "$dir/runtime/app.py" ]] ||
@@ -48,7 +57,7 @@ restore() {
         rm -- "$GUARD"
     fi
     systemctl daemon-reload
-    systemctl start ayukost.service
+    start_runtime
     health '"service":"ayukost"' || fail 'Periksa journalctl -u ayukost.service -n 50'
     echo 'Versi sebelumnya aktif. Database dan kunci dipertahankan.'
 }
@@ -128,7 +137,7 @@ finish() {
             echo 'Pembaruan gagal. Memulihkan unit dan runtime sebelumnya.' >&2
             restore "$backup"
         elif [[ $stopped == 1 ]]; then
-            systemctl start ayukost.service
+            start_runtime
         fi
         if [[ $switched == 0 && "$release" == /opt/ayukost-release.???????? ]]; then
             rm -rf -- "$release"
@@ -174,7 +183,7 @@ if [[ $preproduction == 1 && ! -e "$GUARD" ]]; then
     printf '%s\n' "$guard_text" > "$GUARD"
 fi
 systemctl daemon-reload
-systemctl start ayukost.service
+start_runtime
 health '"version":"1.2.4"' || fail 'Pemeriksaan HTTP gagal.'
 if [[ $preproduction == 1 ]]; then
     health '"monitor_only":true' || fail 'Pengunci pra-produksi tidak aktif.'

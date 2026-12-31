@@ -46,6 +46,8 @@ Pastikan layanan aktif, versi 1.2.4 dan `monitor_only` bernilai true. Simpan lok
 
 Untuk membatalkan pembaruan terbaru dari revisi ini, jalankan `sudo bash deploy/upgrade.sh --rollback-r04` dari sumber 1.2.4. Jalankan pemeriksaan layanan kembali. Skrip memeriksa versi runtime, tujuan checkpoint serta AUTO tersimpan sebelum memulihkan aplikasi sebelumnya. Database dan kunci tetap digunakan, termasuk kolom tambahan. Pembaruan dari 1.2.3 yang sebelumnya memakai pengunci Pantau mempertahankan pengunci tersebut. Lihat [panduan VPS](VPS-PRODUKSI.md) untuk pemulihan data terpisah.
 
+Jika systemd menolak start saat pergantian versi dengan hasil `start-limit-hit`, skrip menjalankan [reset-failed untuk ayukost.service](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html) dan mencoba sekali lagi. Batas restart pada unit tetap berlaku. Bila gagal, periksa `journalctl -u ayukost.service -n 60 --no-pager` sebelum tindakan lanjutan.
+
 ## Cakupan uji
 
 Uji otomatis menggunakan SQLite sementara, jam simulasi, Chromium serta broker TLS dan WSS sementara. Uji ini dapat dijalankan tanpa perangkat fisik melalui alur QA GitHub. Jangan menjalankan skrip instalasi khusus pengujian di VPS. Pengujian Wi-Fi, kehilangan daya, kontak dan beban fisik tetap terpisah. Lihat [perilaku firmware dan kontrol R03](RELIABILITY-R03.md).

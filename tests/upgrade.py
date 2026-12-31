@@ -110,6 +110,12 @@ with tempfile.TemporaryDirectory() as folder:
         # Only the disposable CI database. Undo the additive column left by
         # the previous rollback to reproduce an unmodified 1.2.3 schema.
         sql("ALTER TABLE devices DROP COLUMN first_reply_at")
+        # The historical script predates bounded recovery. Isolate the second
+        # scenario, then deliberately exercise rate limiting in the new one.
+        run("sudo", "systemctl", "reset-failed", "ayukost.service")
+        subprocess.run(["sudo","tee",drop+"/ci-start-limit.conf"],
+                       input=b"[Unit]\nStartLimitIntervalSec=300\nStartLimitBurst=1\n",
+                       stdout=subprocess.DEVNULL,check=True)
         perform(path/"deploy/upgrade.sh", needs_reset=False)
         assert '"version":"1.2.3"' in health() and '"monitor_only":true' in health()
         result = subprocess.run(["sudo","bash","deploy/upgrade.sh","--rollback-r04"],capture_output=True)
@@ -119,7 +125,10 @@ with tempfile.TemporaryDirectory() as folder:
         assert '"version":"1.2.4"' in health() and '"monitor_only":true' in health()
         assert sql("SELECT count(*) FROM devices WHERE first_reply_at=0") == "[(60,)]"
         sql("UPDATE devices SET first_reply_at=1700000000 WHERE room=15")
-        run("sudo","bash","deploy/upgrade.sh","--rollback-r04")
+        rollback = run("sudo","bash","deploy/upgrade.sh","--rollback-r04")
+        assert rollback.count("Satu percobaan ulang") == 1, rollback
+        assert run("systemctl","show","ayukost.service","--property=StartLimitBurst","--value") == "1"
+        print("PASS rate-limited rollback recovered once and kept the test unit limit")
         assert '"version":"1.2.3"' in health() and '"monitor_only":true' in health()
         assert sql("SELECT first_reply_at FROM devices WHERE room=15") == "[(1700000000,)]"
         assert sql("SELECT tenant,paid,grace FROM rooms WHERE id=41") == "[('QA', 4, 3)]"
