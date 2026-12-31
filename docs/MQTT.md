@@ -1,6 +1,6 @@
 # AyuKost · MQTT satu ESP32 per kamar
 
-Untuk demonstrasi dan penelusuran gangguan, ikuti [panduan diagnostik lapangan WSS 1.0.2](DIAGNOSTIK-LAPANGAN.md). Menu **Periksa jalur koneksi** hanya mengirim satu ping. Tombol ON/OFF tetap khusus LAB.
+Untuk demonstrasi dan penelusuran gangguan, ikuti [panduan diagnostik lapangan WSS 1.0.3](DIAGNOSTIK-LAPANGAN.md). Menu **Periksa jalur koneksi** hanya mengirim satu ping. Tombol ON/OFF tetap khusus LAB.
 
 Baca [prosedur Wi-Fi, migrasi 1.0.1 dan uji pemulihan](ESP32-WIFI.md) sebelum menyalakan papan.
 
@@ -35,7 +35,7 @@ Gunakan **satu** cara upgrade untuk instalasi yang sudah berjalan. Untuk LAB gun
 ```
 
 - Periksa commit dan hasil QA sebelum menjalankan blok. Bila ada kamar otomatis, upgrade LAB dibatalkan. Tinjau kebutuhan penghuni dan jadwal sebelum beralih ke pantau. Jangan menjalankan dua pengendali untuk perangkat yang sama.
-- Skrip mencadangkan SQLite dan kunci, menyimpan runtime sebelumnya, serta memasang drop-in `/etc/systemd/system/ayukost.service.d/90-ayukost-monitor-only.conf`. Verifikasi `"version":"1.2.2"`, `"monitor_only":true`, dan mode `simulation` atau `monitor`. Pengaturan ini bertahan setelah reboot dan upgrade berikutnya. Jika verifikasi layanan gagal saat upgrade, skrip memulihkan runtime lama. Untuk rollback manual gunakan `bash /opt/ayukost-src/deploy/upgrade.sh --rollback` dan periksa ulang health. Rollback ke versi lama bisa menghilangkan pengunci.
+- Skrip mencadangkan SQLite dan kunci, menyimpan runtime sebelumnya, serta memasang drop-in `/etc/systemd/system/ayukost.service.d/90-ayukost-monitor-only.conf`. Verifikasi `"version":"1.2.3"`, `"monitor_only":true`, dan mode `simulation` atau `monitor`. Pengaturan ini bertahan setelah reboot dan upgrade berikutnya. Jika verifikasi layanan gagal saat upgrade, skrip memulihkan runtime lama. Untuk rollback manual gunakan `bash /opt/ayukost-src/deploy/upgrade.sh --rollback` dan periksa ulang health. Rollback ke versi lama bisa menghilangkan pengunci.
 - Pengunci memblokir aktivasi otomatis dari API dan pengiriman `set` oleh bridge, termasuk untuk profil khusus. Koneksi, langganan dan `ping` tetap aktif. Status relay terakhir tidak diubah. Pengunci tidak mengatur aplikasi lain yang punya akses ke broker.
 - Untuk kembali ke operasi normal, pastikan dulu tidak ada kamar bertanda otomatis di database, perangkat telah diuji fisik dan ada persetujuan operator. Pindahkan hanya drop-in tersebut keluar dari direktori unit, jalankan `systemctl daemon-reload` lalu `systemctl restart ayukost.service`. Verifikasi `"monitor_only":false` dan pantau sebelum mengaktifkan per kamar.
 
@@ -84,13 +84,13 @@ curl -fsS https://ayukost.multitekindo.com/api/health
 journalctl -u ayukost.service -n 25 --no-pager
 ```
 
-Periksa `"version":"1.2.2"`. Penanda `"release":"mqtt-1"` dipertahankan untuk kompatibilitas. Mode awal `simulation` normal jika belum ada broker yang diaktifkan. Muat ulang halaman dengan Ctrl+F5. Untuk kembali ke aplikasi sebelumnya, jalankan `bash /opt/ayukost-src/deploy/upgrade.sh --rollback` sekali dari terminal root. Rollback menghentikan koneksi MQTT jika versi sebelumnya hanya mendukung simulasi. Kode reset yang masih aktif tidak bisa diselesaikan pada versi lama. Selesaikan pemulihan akun sebelum rollback terencana.
+Periksa `"version":"1.2.3"`. Penanda `"release":"mqtt-1"` dipertahankan untuk kompatibilitas. Mode awal `simulation` normal jika belum ada broker yang diaktifkan. Muat ulang halaman dengan Ctrl+F5. Untuk kembali ke aplikasi sebelumnya, jalankan `bash /opt/ayukost-src/deploy/upgrade.sh --rollback` sekali dari terminal root. Rollback menghentikan koneksi MQTT jika versi sebelumnya hanya mendukung simulasi. Kode reset yang masih aktif tidak bisa diselesaikan pada versi lama. Selesaikan pemulihan akun sebelum rollback terencana.
 
 ## Konfigurasi broker
 
 1. Gunakan broker MQTT TLS atau WSS yang dapat diakses dari VPS dan jaringan ESP. Gunakan broker atau ruang topik terisolasi per instalasi. Rute HTTPS Cloudflare untuk dashboard tidak menyediakan layanan broker.
 2. Masuk sebagai super admin. Di **Koneksi MQTT → Broker utama**, isi hostname atau URL WSS, port, username, dan password akun dashboard di broker. Aktifkan TLS. Port 443 memilih WebSocket Secure pada jalur `/mqtt`, sedangkan 8883 memakai MQTT TCP dengan TLS. Untuk EMQX di balik proxy WSS, pastikan jalur dan port cocok dengan sisi publik proxy. Koneksi tanpa TLS hanya diterima untuk IP loopback di VPS. Untuk CA privat, instal CA pada trust store VPS dan ESP. Jangan mematikan verifikasi sertifikat.
-3. Klik **Simpan & hubungkan**. Seluruh kamar yang mengikuti profil ini masuk mode pantau. Angka broker menunjukkan jumlah kamar yang jalur MQTT-nya tersambung. Kamar dengan profil utama memakai satu koneksi bersama. Tiap profil khusus punya koneksi sendiri.
+3. Klik **Simpan & hubungkan**. Profil identik mempertahankan mode. Jika profil berubah, konfirmasi daftar kamar AUTO yang akan kembali ke Pantau. Angka broker menunjukkan jumlah kamar yang jalur MQTT-nya tersambung. Kamar dengan profil utama memakai satu koneksi bersama. Tiap profil khusus punya koneksi sendiri.
 4. Untuk mengatur koneksi terpisah, pilih nomor kamar lalu **Atur broker khusus**. Menghapus profil khusus mengembalikan kamar ke broker utama dalam mode pantau. Menghapus profil utama tidak memutus profil khusus.
 5. Periksa **Perangkat online**. Hanya balasan yang sesuai dengan ID permintaan aktif, ID perangkat, nomor kamar, topik dan jenis permintaan yang diterima. Balasan lama atau retained diabaikan. Tombol **Uji balasan** mengantrekan ping tanpa mengubah output.
 6. Periksa target sewa, identitas dan laporan sebelum mengaktifkan **Otomatis** untuk satu kamar. Tindakan ini dapat langsung mengirim ON atau OFF. Kamar kosong atau belum masuk memiliki target OFF. Penghuni dalam kompensasi memiliki target ON. Data contoh tidak dapat diotomatisasi. Mematikan otomatisasi menghentikan perintah baru dan mempertahankan keadaan terakhir di perangkat.
@@ -169,7 +169,7 @@ Jika ACK tidak diterima, hasil belum pasti. Periksa **Uji balasan** dan Serial M
 
 ## ESP32 uji
 
-Target PlatformIO hanya mengompilasi `src/main.cpp` untuk MQTT TCP dengan TLS. Berkas `src/AyuKost V1.0.cpp` merupakan controller WSS terpisah untuk Arduino-ESP32 3.x. Controller WSS 1.0.2 memisahkan konfigurasi per perangkat dan melewati inisialisasi GPIO relay serta pembacaan/penulisan status relay di NVS saat `BENCH_MODE=true`. Mode ini tidak mencegah firmware lain mengendalikan perangkat. Gunakan papan uji yang terpisah dari beban. Buka folder `firmware` menggunakan PlatformIO. Untuk setiap papan, salin `src/secrets.example.h` ke `src/secrets.h` dan isi ROOM 1–60, Wi-Fi, broker TLS, akun khusus perangkat, serta root CA PEM yang benar. Jangan masukkan file rahasia ke Git. Build, upload dan buka serial monitor 115200 pada komputer yang tersambung ke ESP32.
+Target PlatformIO hanya mengompilasi `src/main.cpp` untuk MQTT TCP dengan TLS. Berkas `src/AyuKost V1.0.cpp` merupakan controller WSS terpisah untuk Arduino-ESP32 3.x. Controller WSS 1.0.3 memisahkan konfigurasi per perangkat dan melewati inisialisasi GPIO relay serta pembacaan/penulisan status relay di NVS saat `BENCH_MODE=true`. Mode ini tidak mencegah firmware lain mengendalikan perangkat. Gunakan papan uji yang terpisah dari beban. Buka folder `firmware` menggunakan PlatformIO. Untuk setiap papan, salin `src/secrets.example.h` ke `src/secrets.h` dan isi ROOM 1–60, Wi-Fi, broker TLS, akun khusus perangkat, serta root CA PEM yang benar. Jangan masukkan file rahasia ke Git. Build, upload dan buka serial monitor 115200 pada komputer yang tersambung ke ESP32.
 
 ```bash
 cd firmware

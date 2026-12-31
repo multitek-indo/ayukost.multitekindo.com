@@ -33,11 +33,37 @@ function brokerSummary(b) {
   const status=count ? 'Terhubung untuk '+count+' dari '+inherited.length+' kamar.' : warning ? '' : 'Menghubungkan…';
   return [transport+' · '+b.host+':'+b.port, status, warning].filter(Boolean).join(' ');
 }
+function affectedRooms(room) {
+  return mqttData.devices
+    .filter(d=>d.stored_automatic && (room ? d.room===Number(room) : !d.custom))
+    .map(d=>d.room);
+}
+function impactText(rooms) {
+  return rooms.length ? 'Perubahan profil akan mengembalikan '+rooms.length+
+    ' kamar ke Pantau ('+rooms.map(n=>num(n)).join(', ')+'). Output terakhir bisa tetap ON.' : '';
+}
+function operationSummary(b) {
+  const o=b.operations;
+  if (!o) return '';
+  const details=[
+    o.stale ? 'Pembaruan bridge tertunda' : 'Bridge diperbarui '+o.snapshot_age+' dtk lalu',
+    'AUTO tersimpan '+o.stored,
+    'AUTO offline '+o.offline_auto.length,
+    'Target berbeda '+o.mismatch.length,
+    'Timeout sesi '+o.timeouts,
+    'Antrean log '+o.log_queue
+  ];
+  if (o.paused) details.push('SET otomatis ditahan karena pencatatan tertunda');
+  if (b.monitor_only && o.stored) details.push('Periksa AUTO tersimpan sebelum melepas pengunci');
+  const warn=o.stale||o.paused||o.offline_auto.length||o.mismatch.length||(b.monitor_only&&o.stored);
+  return '<div class="'+(warn?'notice':'preview')+'">'+esc(details.join(' · '))+'</div>';
+}
 function mqttPage(b) {
   mqttData=b;
   deviceFilter='';
   return `${b.monitor_only?'<div class="notice">Pra-produksi · Hanya pantau dan uji balasan. Perintah ON/OFF dinonaktifkan di server.</div>':''}
     <section class="metrics mqttMetrics" id="mqttMetrics">${deviceMetrics()}</section>
+    <div id="operationSummary" role="status">${operationSummary(b)}</div>
     <div class="deviceLayout">
       <section class="panel">
         <div class="panelTitle"><h2>Broker utama</h2>${icon('wifi',22)}</div>
@@ -48,8 +74,8 @@ function mqttPage(b) {
           <button class="primary wide">${icon('wifi',17)}Simpan & hubungkan</button>
           ${b.host?`<button type="button" class="dangerText wide" ${action('deleteMqtt')}>Hapus broker utama</button>`:''}
         </form>
-        <div class="preview"><strong>Mode pantau saat disimpan</strong>
-          <p>Menyimpan broker utama menghentikan otomatisasi semua kamar yang mengikuti profil ini. Pengaturan khusus tetap berlaku.</p></div>
+        <div class="preview"><strong>Dampak perubahan profil</strong>
+          <p>Profil identik mempertahankan AUTO. Perubahan broker utama mengembalikan kamar pengikut ke Pantau. Profil khusus tetap berlaku.</p></div>
       </section>
       <section class="panel deviceMap">
         <div class="panelTitle"><h2>Perangkat per kamar</h2><span class="badge planned">1 kamar · 1 ESP32</span></div>
@@ -97,16 +123,21 @@ function deviceStatus(d,ack={}) {
       ${pair('Target jadwal',powerLabel(d.target))}
       ${pair('Laporan rutin',waiting?'Menunggu pembaruan':powerLabel(d.reported))}
       ${pair('Waktu laporan rutin',!waiting && d.seen?messageTime(d.seen):'—')}
-      ${pair('ACK otomatis',d.ack?messageTime(d.ack):'—')}</dl>
-    <small>Laporan digital dan ACK tidak memastikan posisi kontak relay atau adanya tegangan.</small>
+      ${pair('Firmware',esc(d.firmware||'Belum dilaporkan'))}
+      ${pair('ID papan',esc(d.board||'Belum dilaporkan'))}
+      ${pair('Kontak bantu',d.contact==null?'Belum terverifikasi':powerLabel(d.contact))}
+      ${pair('ACK otomatis terakhir',d.ack?messageTime(d.ack):'—')}</dl>
+    <small>ACK mengonfirmasi output logis. Status kontak memerlukan input terpisah. Tegangan belum diukur.</small>
+    ${mqttData.monitor_only&&d.stored_automatic?'<p>AUTO tersimpan, terkunci oleh server.</p>':''}
     ${d.online && d.kind==='esp32' && d.reported!==d.target ? '<p>Target jadwal berbeda dari laporan perangkat. Periksa mode dan koneksi.</p>':''}
     <div class="topics"><small>Perintah</small><code>${d.cmd}</code><small>Balasan</small><code>${d.state}</code></div>
+    ${d.wifi_unsaved?'<p>Profil Wi-Fi belum tersimpan. Periksa NVS sebelum memutus daya.</p>':''}
     ${d.sample?'<p>Data contoh hanya dapat dipantau.</p>':''}
     ${d.online && d.kind!=='esp32'?'<p>Mode otomatis memerlukan ESP32 fisik.</p>':''}
     <button class="secondary wide" ${action('manualCheck',d.room)}>Diagnostik · 3 ping</button>
     <div class="actions"><button class="secondary" ${action('probe',d.room)} ${d.connected?'':'disabled'}>Uji balasan</button>
     <button class="${d.automatic?'dangerText':'secondary'}" ${action('modeConfirm',d.room)}
-      ${!d.automatic&&(mqttData.monitor_only||!d.online||d.kind!=='esp32'||d.sample)?'disabled':''}>${d.automatic?'Hentikan otomatis':'Aktifkan otomatis'}</button></div>`;
+      ${!d.stored_automatic&&(mqttData.monitor_only||!d.online||d.warning||d.kind!=='esp32'||d.sample)?'disabled':''}>${d.stored_automatic?'Hentikan otomatis':'Aktifkan otomatis'}</button></div>`;
 }
 function benchBlock(d) {
   if (mqttData.monitor_only) return 'Mode pantau server mengunci semua perintah ON/OFF.';
@@ -226,7 +257,7 @@ async function traceRoom(d) {
 
 function deviceSettings(d) {
   const initial = d.custom ? d : {host:d.host,port:d.port,username:'',tls:d.tls,saved:false};
-  modal('Broker khusus · Kamar '+num(d.room), `<p>Koneksi ini hanya digunakan oleh ${d.device}. Setelah disimpan, perangkat masuk mode pantau.</p>
+  modal('Broker khusus · Kamar '+num(d.room), `<p>Koneksi ini hanya digunakan oleh ${d.device}. Perubahan profil akan mengembalikan perangkat ke Pantau.</p>
     <form id="customForm" data-number="${d.room}">${brokerFields(initial)}
     <button class="primary wide">Simpan & hubungkan</button>
     ${d.custom?`<button class="dangerText wide" type="button" ${action('inherit',d.room)}>Kembali ke broker utama</button>`:''}
@@ -246,6 +277,7 @@ async function pollDevices() {
     const previous=mqttData;
     mqttData=result;
     $('#mqttMetrics').innerHTML=deviceMetrics();
+    $('#operationSummary').innerHTML=operationSummary(result);
     $('#brokerSummary').textContent=brokerSummary(result);
     host.innerHTML=deviceCells();
     $('#deviceSync').textContent='Diperbarui setiap 5 detik';
@@ -285,6 +317,7 @@ async function pollDevices() {
       delete $('#probeResult').dataset.token;
       $('#probeResult').dataset.stale='1';
     }
+    if ($('#operationSummary')) $('#operationSummary').textContent='Data operasi kedaluwarsa.';
     if ($('#brokerSummary')) $('#brokerSummary').textContent='Status broker belum dapat diperbarui.';
     if ($('#deviceSync')) $('#deviceSync').textContent=navigator.onLine===false?
       'Browser melaporkan offline. Periksa Wi-Fi atau data seluler.':'API dasbor tidak dapat dijangkau. Status broker dan papan belum dapat dipastikan.';

@@ -16,6 +16,7 @@ constexpr char apName[] = "AyuKost-60", AP_PASSWORD[] = "synthetic-test";
 constexpr int LOW = 0, INPUT_PULLUP = 1, WIFI_STA = 1, WIFI_OFF = 0, WL_CONNECTED = 3;
 constexpr int WIFI_IF_STA = 0, WIFI_STORAGE_RAM = 1, ESP_OK = 0;
 struct wifi_config_t { struct { uint8_t ssid[32], password[64]; } sta; };
+std::atomic<bool> profileFault{false};
 struct Lab {
     uint32_t now = 0;
     bool button = false, ip = false, associated = false, persistent = true, portal = false;
@@ -285,5 +286,21 @@ int main() {
     submit(full, "alternate");
     validate(full);
     assert(lab.nvs[PRIMARY] == before && lab.nvs[BACKUP] == before);
+    assert(profileFault);
+    lab.failWrite.clear();
+    step(full, 9999);
+    assert(lab.nvs[PRIMARY] == before);
+    step(full, 1);
+    assert(!profileFault && !strcmp(load(PRIMARY).ssid, "alternate"));
+    // A permanently failing flash must not be written every tick.
+    button(full);
+    submit(full, "another");
+    lab.failWrite = PRIMARY;
+    validate(full);
+    for (int i = 0; i < 1000; ++i) step(full, 1000);
+    assert(profileFault);
+    lab.failWrite.clear();
+    step(full, 300000);
+    assert(!strcmp(load(PRIMARY).ssid, "alternate"));
     puts(BENCH_MODE ? "PASS BENCH recovery and restart" : "PASS hardware policy without full restart");
 }

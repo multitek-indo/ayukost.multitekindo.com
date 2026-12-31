@@ -10,6 +10,7 @@ BACK=/var/backups/ayukost
 GUARD="$UNIT.d/90-ayukost-monitor-only.conf"
 guard_text=$'[Service]\nEnvironment=AYUKOST_MONITOR_ONLY=1'
 preproduction=0
+check_only=0
 fail() { printf 'Batal. %s\n' "$*" >&2; exit 1; }
 [[ $EUID == 0 ]] || fail 'Jalankan sebagai root.'
 [[ -f "$UNIT" && -f "$DATA/ayukost.sqlite3" && -f "$DATA/broker.key" ]] || fail 'Instalasi awal tidak ditemukan.'
@@ -25,9 +26,19 @@ health() {
     done
     return 1
 }
+check_monitor() {
+    [[ $preproduction == 1 ]] || return 0
+    runuser -u ayukost -- python3 -I - <<'PYCODE'
+import sqlite3
+with sqlite3.connect("file:/var/lib/ayukost/ayukost.sqlite3?mode=ro", uri=True) as con:
+    if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='devices'").fetchone():
+        if con.execute("SELECT 1 FROM devices WHERE automatic=1").fetchone():
+            raise SystemExit("Ada kamar otomatis. Tinjau dan hentikan otomatisasi secara terencana dahulu.")
+PYCODE
+}
 restore() {
     local dir=$1
-    [[ "$dir" == /opt/ayukost-backup.* && -f "$dir/unit" && -f "$dir/runtime/app.py" ]] ||
+    [[ "$dir" =~ ^/opt/ayukost-backup[.][A-Za-z0-9]{8}$ && -f "$dir/unit" && -f "$dir/runtime/app.py" ]] ||
         fail 'Salinan aplikasi sebelumnya tidak tersedia.'
     systemctl stop ayukost.service
     if [[ -e "$APP" || -L "$APP" ]]; then mv -T "$APP" "$dir/replaced"; fi
@@ -41,10 +52,22 @@ restore() {
     health '"service":"ayukost"' || fail 'Periksa journalctl -u ayukost.service -n 50'
     echo 'Versi sebelumnya aktif. Database dan kunci dipertahankan.'
 }
-if [[ ${1:-} == --rollback ]]; then
-    [[ -f "$BACK/last-runtime" ]] || fail 'Tidak ada checkpoint.'
-    restore "$(cat "$BACK/last-runtime")"
+if [[ ${1:-} == --rollback || ${1:-} == --rollback-r03 ]]; then
+    [[ $# == 1 && -f "$BACK/last-runtime" ]] || fail 'Tidak ada checkpoint.'
+    previous=$(cat "$BACK/last-runtime")
+    if [[ $1 == --rollback-r03 ]]; then
+        [[ -f "$previous/to-release" && $(cat "$previous/to-release") == "$(realpath "$APP")" ]] ||
+            fail 'Checkpoint tidak cocok dengan runtime R03 yang sedang terpasang.'
+        preproduction=1
+        check_monitor
+    fi
+    restore "$previous"
     exit
+fi
+if [[ ${1:-} == --check ]]; then
+    shift
+    check_only=1
+    preproduction=1
 fi
 if [[ ${1:-} == --preproduction ]]; then
     shift
@@ -55,23 +78,39 @@ if [[ -e "$GUARD" || -L "$GUARD" ]]; then
         fail 'Periksa konfigurasi mode pantau di systemd.'
     preproduction=1
 fi
-[[ $# == 0 && -t 0 ]] || fail 'Gunakan terminal interaktif untuk pembaruan.'
+[[ $# == 0 && ( $check_only == 1 || -t 0 ) ]] || fail 'Gunakan terminal interaktif untuk pembaruan.'
 [[ -f "$APP/app.py" && -x "$APP/.venv/bin/python" ]] || fail 'Runtime lama tidak lengkap.'
 systemctl is-active --quiet ayukost.service || fail 'Pastikan layanan lama berjalan.'
 [[ $(realpath .) != "$(realpath "$APP")" ]] || fail 'Jalankan dari checkout Git.'
 python3 -c 'import sys, ensurepip, sqlite3, hashlib; assert sys.version_info >= (3,11) and hasattr(hashlib,"scrypt")' ||
     fail 'Perlu Python >= 3.11, python3-venv, sqlite3 dan scrypt.'
-check_monitor() {
-    [[ $preproduction == 1 ]] || return 0
-    runuser -u ayukost -- python3 -I - <<'PYCODE'
-import sqlite3
-with sqlite3.connect("file:/var/lib/ayukost/ayukost.sqlite3?mode=ro", uri=True) as con:
-    if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='devices'").fetchone():
-        if con.execute("SELECT 1 FROM devices WHERE automatic=1").fetchone():
-            raise SystemExit("Ada kamar otomatis. Tinjau dan hentikan otomatisasi secara terencana dahulu.")
-PYCODE
-}
 check_monitor
+if [[ $preproduction == 1 ]]; then
+    health '"service":"ayukost"' || fail 'Layanan lama tidak menjawab.'
+    runuser -u ayukost -- "$APP/.venv/bin/python" -I - <<'PREFLIGHT'
+from pathlib import Path
+import sqlite3
+from cryptography.fernet import Fernet
+root = Path("/var/lib/ayukost")
+key = Fernet((root / "broker.key").read_bytes())
+with sqlite3.connect((root / "ayukost.sqlite3").as_uri()+"?mode=ro", uri=True) as con:
+    if con.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+        raise SystemExit("Integritas SQLite gagal.")
+    tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    for table, col in (("rooms", "id"), ("devices", "room")):
+        if table in tables and [r[0] for r in con.execute(f"SELECT {col} FROM {table} ORDER BY 1")] != list(range(1,61)):
+            raise SystemExit("Periksa ID kamar dan perangkat.")
+    for table, col in (("broker","secret"), ("devices","secret"), ("occupant_profiles","ktp_encrypted")):
+        if table in tables and col in {r[1] for r in con.execute(f"PRAGMA table_info({table})")}:
+            for row in con.execute(f"SELECT {col} FROM {table} WHERE {col} IS NOT NULL"):
+                key.decrypt(row[0])
+    print("PASS SQLite, kunci dan jumlah kamar. AUTO tersimpan 0.")
+PREFLIGHT
+fi
+if [[ $check_only == 1 ]]; then
+    echo 'Pemeriksaan selesai. Tidak ada restart atau migrasi.'
+    exit
+fi
 release=$(mktemp -d /opt/ayukost-release.XXXXXXXX)
 backup=$(mktemp -d /opt/ayukost-backup.XXXXXXXX)
 switched=0
@@ -88,7 +127,7 @@ finish() {
         fi
         if [[ $switched == 0 && "$release" == /opt/ayukost-release.???????? ]]; then
             rm -rf -- "$release"
-            rm -f -- "$backup/unit"
+            rm -f -- "$backup/unit" "$backup/to-release"
             rmdir "$backup" || true
         fi
     fi
@@ -103,6 +142,7 @@ python3 -m venv "$release/.venv"
 "$release/.venv/bin/python" -m pip check
 chmod 0755 "$release"
 install -m 0644 "$UNIT" "$backup/unit"
+printf '%s\n' "$release" > "$backup/to-release"
 bash deploy/backup.sh
 (
     cd "$release"
@@ -113,7 +153,13 @@ bash deploy/backup.sh
 systemctl stop ayukost.service
 stopped=1
 check_monitor
-mv -T "$APP" "$backup/runtime"
+# A relative symlink would break after mv into the backup directory.
+if [[ -L "$APP" && $(readlink "$APP") != /* ]]; then
+    ln -s "$(realpath "$APP")" "$backup/runtime"
+    unlink "$APP"
+else
+    mv -T "$APP" "$backup/runtime"
+fi
 switched=1
 ln -s "$release" "$APP"
 install -m 0644 deploy/ayukost.service "$UNIT"
@@ -124,12 +170,13 @@ if [[ $preproduction == 1 && ! -e "$GUARD" ]]; then
 fi
 systemctl daemon-reload
 systemctl start ayukost.service
-health '"version":"1.2.2"' || fail 'Pemeriksaan HTTP gagal.'
+health '"version":"1.2.3"' || fail 'Pemeriksaan HTTP gagal.'
 if [[ $preproduction == 1 ]]; then
     health '"monitor_only":true' || fail 'Pengunci pra-produksi tidak aktif.'
 fi
+curl -fsS --noproxy '*' --max-time 5 http://127.0.0.1:18960/api/health
+echo
 printf '%s\n' "$backup" > "$BACK/last-runtime.new"
 mv -T "$BACK/last-runtime.new" "$BACK/last-runtime"
-echo 'AyuKost 1.2.2 aktif. Drop-in systemd termasuk Cloudflare dipertahankan.'
-curl -fsS --noproxy '*' http://127.0.0.1:18960/api/health
-echo
+echo 'AyuKost 1.2.3 aktif. Drop-in systemd termasuk Cloudflare dipertahankan.'
+echo "Checkpoint runtime tersimpan di $backup"

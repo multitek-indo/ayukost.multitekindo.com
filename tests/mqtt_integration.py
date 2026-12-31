@@ -126,6 +126,7 @@ async def exercise(port, password, admin, controller=None):
             fixture_kind = "esp32"
             call("POST", "mqtt/60/test", {})
             await wait_for(lambda u: u[-1]["online"] and u[-1]["kind"] == "esp32")
+            mode["control_revision"] = call("GET", "mqtt")["devices"][-1]["control_revision"]
             call("PUT", "mqtt/60/mode", mode)
             call("POST", "rooms/60/extend", dict(version=1))
             await wait_for(lambda u: u[-1]["reported"] is True and u[-1]["ack"])
@@ -167,7 +168,7 @@ async def exercise(port, password, admin, controller=None):
                         assert check["reply"] and check["kind"]=="bench" and check["on"] is value
                         assert check["id"] != ack["id"]
                     assert all(not node.commands for node in nodes[:-1])
-                    print("PASS API -> WSS -> Arduino ZIP 1.0.2 C++ handlers -> ACK + readback ON/OFF, room 60 only")
+                    print("PASS API -> WSS -> Arduino ZIP 1.0.3 C++ handlers -> ACK + readback ON/OFF, room 60 only")
     finally:
         for t in tasks:
             t.cancel()

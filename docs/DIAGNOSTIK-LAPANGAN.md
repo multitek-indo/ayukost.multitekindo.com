@@ -1,8 +1,8 @@
-# AyuKost · Demo dan diagnostik ESP32 WSS 1.0.2
+# AyuKost · Demo dan diagnostik ESP32 WSS 1.0.3
 
 **Super Admin → Koneksi MQTT → pilih kamar → Periksa jalur koneksi.** Mulai dari sini ketika ada gangguan. Pemeriksaan mengirim satu ping dengan ID baru dan tidak mengubah jadwal atau status keluaran. Otomatisasi yang sudah aktif tetap berjalan sendiri.
 
-**Batas uji** — [Controller Arduino WSS 1.0.2](../firmware/src/AyuKost%20V1.0.cpp) dan [paket Arduino IDE](../firmware/src/AyuKost_WSS_1.0.2_Arduino_IDE.zip) menggunakan `BENCH_MODE=true`. ON/OFF mengubah status di RAM. GPIO 25, driver, kontak relay, tegangan dan beban belum teruji. Tulisan `[RELAY]` di Serial Monitor juga mengacu pada RAM. Jangan menyimpulkan ada atau tidaknya tegangan dari layar.
+**Batas uji** — [Controller Arduino WSS 1.0.3](../firmware/src/AyuKost%20V1.0.cpp) dan [paket Arduino IDE](../firmware/src/AyuKost_WSS_1.0.3_Arduino_IDE.zip) menggunakan `BENCH_MODE=true`. ON/OFF mengubah status di RAM. GPIO 25, driver, kontak relay, tegangan dan beban belum teruji. Tulisan `[RELAY]` di Serial Monitor juga mengacu pada RAM. Jangan menyimpulkan ada atau tidaknya tegangan dari layar.
 
 ## Demo satu papan
 

@@ -62,9 +62,18 @@ with tempfile.TemporaryDirectory() as folder:
                    input=b"[Service]\nEnvironment=AYUKOST_HOSTS=127.0.0.1,ayukost.example\nEnvironment=AYUKOST_HTTPS=1\n",
                    stdout=subprocess.DEVNULL,check=True)
     perform("deploy/upgrade.sh")
-    assert "mqtt-1" in health() and '"version":"1.2.2"' in health()
+    assert "mqtt-1" in health() and '"version":"1.2.3"' in health()
     assert '"monitor_only":true' in health()
     print("PASS preproduction monitor-only guard")
+    pid = run("systemctl", "show", "ayukost.service", "--property=MainPID", "--value")
+    run("sudo", "bash", "deploy/upgrade.sh", "--check")
+    sql("UPDATE devices SET automatic=1 WHERE room=15")
+    for option in ("--check", "--rollback-r03"):
+        result = subprocess.run(["sudo", "bash", "deploy/upgrade.sh", option], capture_output=True, text=True)
+        assert result.returncode != 0 and "Ada kamar otomatis" in result.stderr
+    assert pid == run("systemctl", "show", "ayukost.service", "--property=MainPID", "--value")
+    sql("UPDATE devices SET automatic=0 WHERE room=15")
+    print("PASS check-only, saved AUTO guard and rejected rollback without service restart")
     assert "simulation" in health()
     assert key == run("sudo","sha256sum","/var/lib/ayukost/broker.key")
     assert sql("SELECT count(*) FROM devices") == "[(60,)]"
@@ -84,7 +93,7 @@ with tempfile.TemporaryDirectory() as folder:
                 dest+"/ayukost.sqlite3")
     assert check == "('QA', 4)"
     print("PASS offline preparation of real backup from upgraded service")
-    run("sudo","bash","deploy/upgrade.sh","--rollback")
+    run("sudo","bash","deploy/upgrade.sh","--rollback-r03")
     assert not Path(drop, "90-ayukost-monitor-only.conf").exists()
     assert "mqtt-1" not in health() and "simulation" in health()
     assert sql("SELECT count(*) FROM users") == "[(2,)]"

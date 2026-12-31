@@ -2,7 +2,7 @@
 /*
  * MULTITEK INDONESIA
  * AyuKost ESP32 Controller
- * Version: 1.0.2
+ * Version: 1.0.3
  *
  * Target:
  * ESP32 Classic
@@ -27,6 +27,7 @@
 #include "driver/gpio.h"
 #include "esp_crt_bundle.h"
 #include "esp_timer.h"
+#include "esp_random.h"
 #include "esp_wifi.h"
 #include "esp_sntp.h"
 #include "esp_rom_crc.h"
@@ -58,11 +59,16 @@ constexpr int RELAY_OFF = LOW;
 // false = mengaktifkan output GPIO.
 constexpr bool BENCH_MODE = true;
 
-// true  = pulihkan status terakhir setelah reboot.
-// false = mulai dari OFF.
-constexpr bool RESTORE_LAST_STATE = true;
+// HARDWARE starts OFF until a fresh, session-bound server decision.
+// Optional isolated dry-contact feedback. Never connect mains to the ESP32.
+#ifndef AYUKOST_CONTACT_PIN
+#define AYUKOST_CONTACT_PIN -1
+#endif
+constexpr int CONTACT_PIN = AYUKOST_CONTACT_PIN;
+static_assert(CONTACT_PIN == -1 || CONTACT_PIN == 32 || CONTACT_PIN == 33,
+              "Verify an isolated input on GPIO 32 or 33, or leave disabled");
 
-constexpr char VERSION[] = "1.0.2";
+constexpr char VERSION[] = "1.0.3";
 
 static_assert(
     ROOM >= 1 && ROOM <= 60,
@@ -100,6 +106,15 @@ static bool storageReady = false;
 static std::atomic<bool> mqttConnected{false};
 // Accessed only by the serialized ESP-MQTT event callback.
 static int subscriptionId = -1;
+static char sessionId[17]{};
+static char boardId[13]{};
+static std::atomic<uint32_t> subscribeDeadline{0};
+static uint8_t subscribeMisses = 0;
+static std::atomic<bool> profileFault{false};
+static uint32_t lastChange = 0;
+static bool nvsFault = false, retryStorage = false;
+static uint32_t lastOpen = 0;
+static char recordKey[12]{};
 static std::atomic<bool> relayState{false};
 
 static int64_t newestSet = 0;
@@ -130,6 +145,9 @@ static bool timeValid() {
 // ==================================================
 
 static void configureIdentity() {
+    snprintf(boardId, sizeof(boardId), "%012llx",
+             static_cast<unsigned long long>(ESP.getEfuseMac() & 0xffffffffffffULL));
+    snprintf(recordKey, sizeof(recordKey), "r%02d", ROOM);
 
     snprintf(
         deviceId,
@@ -168,6 +186,7 @@ static void writeRelay(bool on) {
 
     if (!BENCH_MODE) {
 
+        lastChange = millis();
         digitalWrite(
             RELAY,
             on ? RELAY_ON : RELAY_OFF
@@ -197,6 +216,8 @@ static void configureRelay() {
     );
 
     pinMode(RELAY, OUTPUT);
+    if (CONTACT_PIN >= 0) pinMode(CONTACT_PIN, INPUT_PULLUP);
+    lastChange = millis();
 
     digitalWrite(RELAY, RELAY_OFF);
 
@@ -207,60 +228,50 @@ static void configureRelay() {
 // 7. NON-VOLATILE STORAGE
 // ==================================================
 
-static void restoreState() {
-
-    storageReady = storage.begin("ayukost", false);
-
-    if (!storageReady) {
-
-        Serial.println("[NVS] Initialization failed");
-
-        writeRelay(false);
-
-        return;
+// Called only by setup before MQTT starts and then by the MQTT callback.
+// A previous ON is never permission to energize a different lease or board.
+static bool openStorage() {
+    if (storageReady || BENCH_MODE) return true;
+    const uint32_t now = millis();
+    if (retryStorage && now - lastOpen < 10000U) return false;
+    lastOpen = now;
+    retryStorage = true;
+    if (storage.begin("ayukost", false)) {
+        // The old 1.0.2 "record" is intentionally never used to drive GPIO.
+        const uint64_t record = storage.isKey(recordKey)
+            ? storage.getULong64(recordKey, UINT64_MAX) : 0;
+        if (record != UINT64_MAX) {
+            if (static_cast<int64_t>(record >> 1) > newestSet)
+                newestSet = static_cast<int64_t>(record >> 1);
+            storageReady = true;
+            nvsFault = false;
+            return true;
+        }
+        storage.end();
     }
-
-    // Timestamp dan status disimpan dalam satu nilai.
-    // Bit 0 = relay state.
-    // Bit 1-63 = timestamp perintah terakhir.
-
-    uint64_t saved = storage.getULong64("record", 0);
-
-    newestSet = static_cast<int64_t>(saved >> 1);
-
-    bool previousState = (saved & 1ULL) != 0;
-
-    bool initialState =
-        RESTORE_LAST_STATE && previousState;
-
-    writeRelay(initialState);
-
-    Serial.printf(
-        "[NVS] Restored state: %s\n",
-        initialState ? "ON" : "OFF"
-    );
+    nvsFault = true;
+    Serial.println("[NVS] Unavailable. Retry on next PING");
+    return false;
 }
 
 static bool saveState(bool on, int64_t timestamp) {
+    if (!openStorage()) return false;
+    const uint64_t record = (static_cast<uint64_t>(timestamp) << 1) | uint64_t(on);
+    if (storage.putULong64(recordKey, record) == sizeof(record)
+        && storage.getULong64(recordKey, UINT64_MAX) == record) return true;
+    storage.end();
+    storageReady = false;
+    nvsFault = true;
+    lastOpen = millis();
+    return false;
+}
 
-    if (!storageReady) {
+static bool contactReady() {
+    return !BENCH_MODE && CONTACT_PIN >= 0 && millis() - lastChange >= 1500U;
+}
 
-        return false;
-    }
-
-    uint64_t record =
-        (static_cast<uint64_t>(timestamp) << 1)
-        | static_cast<uint64_t>(on);
-
-    if (storage.getULong64("record", 0) == record) {
-
-        return true;
-    }
-
-    return storage.putULong64(
-        "record",
-        record
-    ) == sizeof(uint64_t);
+static bool contactOn() {
+    return digitalRead(CONTACT_PIN) == LOW;
 }
 
 // ==================================================
@@ -289,7 +300,14 @@ static bool sendResponse(
     response["kind"] =
         BENCH_MODE ? "bench" : "esp32";
 
-    char payload[320];
+    response["fw"] = VERSION;
+    response["board"] = boardId;
+    response["session"] = sessionId;
+    if (contactReady()) response["contact"] = contactOn();
+    if (nvsFault) response["fault"] = "NVS_RELAY";
+    if (profileFault.load()) response["wifi_unsaved"] = true;
+
+    char payload[384];
 
     size_t length = serializeJson(
         response,
@@ -495,7 +513,7 @@ static void onData(esp_mqtt_event_handle_t event) {
 
     // PING: hanya melaporkan status.
     if (isPing) {
-
+        if (!BENCH_MODE) openStorage();
         sendResponse(event->client, id, op);
 
         return;
@@ -510,6 +528,16 @@ static void onData(esp_mqtt_event_handle_t event) {
     }
 
     bool requestedState = packet["on"].as<bool>();
+
+    // A reconnect invalidates every SET from the preceding session.
+    // The LAB command intentionally uses the legacy RAM-only format.
+    if (!BENCH_MODE) {
+        if (!sessionId[0] || strcmp(packet["session"] | "", sessionId) != 0) return;
+        if (!openStorage() || (contactReady() && contactOn() != readRelay())) {
+            sendResponse(event->client, id, op);
+            return;
+        }
+    }
 
     // Tolak perintah yang lebih lama.
     if (created < newestSet) {
@@ -563,6 +591,24 @@ static void onData(esp_mqtt_event_handle_t event) {
 // 11. MQTT EVENT HANDLER
 // ==================================================
 
+// ESP-MQTT owns reconnect and subscribes from its serialized CONNECTED event.
+// Request a clean reconnect on missing or negative SUBACK, without a board reset.
+static void armSubscribeTimer() {
+    const uint32_t delayMs = (10000U << subscribeMisses) + ROOM * 31U;
+    if (subscribeMisses < 3) ++subscribeMisses;
+    uint32_t when = millis() + delayMs;
+    subscribeDeadline.store(when ? when : 1U);
+}
+
+static void superviseSubscription(esp_mqtt_client_handle_t client) {
+    uint32_t deadline = subscribeDeadline.load();
+    if (!client || !deadline || static_cast<int32_t>(millis() - deadline) < 0) return;
+    if (subscribeDeadline.compare_exchange_strong(deadline, 0) && !mqttConnected.load()) {
+        Serial.println("[MQTT] Retry subscription via reconnect");
+        esp_mqtt_client_disconnect(client);
+    }
+}
+
 static void mqttEvent(
     void*,
     esp_event_base_t,
@@ -579,12 +625,13 @@ static void mqttEvent(
 
             mqttConnected.store(false);
 
+            snprintf(sessionId, sizeof(sessionId), "%08x%08x",
+                     static_cast<unsigned>(esp_random()), static_cast<unsigned>(esp_random()));
+            armSubscribeTimer();
             subscriptionId = esp_mqtt_client_subscribe(event->client, commandTopic, 1);
             if (subscriptionId < 0) {
 
-                Serial.println("[MQTT] Subscribe failed");
-
-                esp_mqtt_client_disconnect(event->client);
+                Serial.println("[MQTT] Subscribe failed. Retry scheduled");
             }
 
             break;
@@ -600,6 +647,8 @@ static void mqttEvent(
                 Serial.println("[MQTT] Command topic rejected. Check ACL.");
                 break;
             }
+            subscribeDeadline.store(0);
+            subscribeMisses = 0;
             mqttConnected.store(true);
 
             Serial.println("[MQTT] Subscription ready");
@@ -612,6 +661,8 @@ static void mqttEvent(
             break;
 
         case MQTT_EVENT_DISCONNECTED:
+            subscribeDeadline.store(0);
+            sessionId[0] = 0;
 
             subscriptionId = -1;
             mqttConnected.store(false);
@@ -807,6 +858,8 @@ class Recovery {
     uint8_t failures = 0;
     bool secondary = false, submitted = false, pressed = false, handled = false;
     bool needsSave = false, warned = false;
+    uint8_t saveAttempts = 0;
+    uint32_t lastSave = 0;
 
     const Profile& selected() const {
         if (candidate.present()) return candidate;
@@ -923,6 +976,8 @@ class Recovery {
         failures = 0;
         warned = false;
         needsSave = candidate.present() || !selected().verified;
+        saveAttempts = 0;
+        profileFault.store(false);
         // Do not accept a valid clock left over from a different network.
         esp_sntp_stop();
         synced.store(false);
@@ -946,12 +1001,19 @@ class Recovery {
             return;
         }
         if (!needsSave || now - since < STABLE_MS || !ntp) return;
-        needsSave = false;
+        constexpr uint32_t waits[] = {0, 10000, 30000, 120000};
+        if (saveAttempts >= 4 || now - lastSave < waits[saveAttempts]) return;
+        lastSave = now;
+        ++saveAttempts;
         const Profile current = stationProfile();
         if (!current.present() || !current.same(selected()) || !promote(current)) {
-            Serial.println("[WiFi] Profile not saved. Verify NVS and retry setup");
+            profileFault.store(true);
+            Serial.println(saveAttempts == 4 ? "[WiFi] Profile not saved. Check NVS and retry setup"
+                                             : "[WiFi] Save failed. Retry scheduled");
             return;
         }
+        needsSave = false;
+        profileFault.store(false);
         candidate = {};
         secondary = false;
         reload();
@@ -1043,6 +1105,7 @@ static void networkTask(void*) {
 
         wifiRecovery::heartbeat.store(millis());
         const bool online = wifi.tick();
+        superviseSubscription(mqttClient);
         const uint32_t now = millis();
 
         if (online &&
@@ -1094,7 +1157,7 @@ void setup() {
 
     configureIdentity();
 
-    if (!BENCH_MODE) restoreState();
+    if (!BENCH_MODE) openStorage();
 
     Serial.println();
     Serial.println("==============================");
@@ -1144,7 +1207,6 @@ void loop() {
     wifiRecovery::supervise();
 
     // Disediakan untuk pengembangan:
-    // - Feedback auxiliary contact
     // - Power monitoring
     // - PZEM-004T
     // - Local override
