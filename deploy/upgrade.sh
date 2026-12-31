@@ -97,6 +97,8 @@ with sqlite3.connect((root / "ayukost.sqlite3").as_uri()+"?mode=ro", uri=True) a
     if con.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
         raise SystemExit("Integritas SQLite gagal.")
     tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if not {"rooms", "users", "broker", "sessions", "events"} <= tables:
+        raise SystemExit("Skema AyuKost tidak lengkap.")
     for table, col in (("rooms", "id"), ("devices", "room")):
         if table in tables and [r[0] for r in con.execute(f"SELECT {col} FROM {table} ORDER BY 1")] != list(range(1,61)):
             raise SystemExit("Periksa ID kamar dan perangkat.")

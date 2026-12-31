@@ -150,7 +150,7 @@ Buka **Super Admin → Koneksi MQTT → nomor kamar → Kirim ON / Kirim OFF**. 
 
 ### Syarat LAB
 
-- Gunakan papan tanpa beban dan broker LAB terpisah yang tidak meneruskan pesan ke produksi. Pada firmware WSS gunakan `BENCH_MODE=true`. Controller fisik mengerti paket SET yang sama. Identitas BENCH saja tidak menjamin tidak ada penerima lain pada topik itu. Periksa ACL dan pastikan hanya satu papan berlangganan untuk setiap kamar uji.
+- Gunakan papan tanpa beban dan broker LAB terpisah yang tidak meneruskan pesan ke produksi. Pada firmware WSS gunakan `BENCH_MODE=true`. Controller lama dapat menerima format SET yang sama. HARDWARE WSS 1.0.3 memerlukan penanda sesi. Identitas BENCH saja tidak menjamin tidak ada penerima lain pada topik itu. Periksa ACL dan pastikan hanya satu papan berlangganan untuk setiap kamar uji.
 - Secara bawaan tombol terkunci. Hanya pada proses uji terisolasi, tetapkan `AYUKOST_BENCH_BROKER` ke satu host dan port TLS yang cocok dengan profil kamar. Contoh konfigurasi untuk unit systemd LAB terpisah dengan WSS pada port 443 atau gunakan port 8883 untuk TCP TLS.
 
 ```ini

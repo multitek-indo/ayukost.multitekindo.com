@@ -504,7 +504,7 @@ async function click(button) {
         Pastikan pembayaran satu bulan telah diterima. Jatuh tempo berubah dari <b>${fmt(r.due)}</b> menjadi <b>${fmt(r.next_due)}</b>.
         <br><br>${note}${r.sample?'':'<br><br><label>Catat juga ke kas (Rp)<input id="renewalAmount" type="number" min="1" max="1000000000000" step="1" placeholder="Opsional"></label><small>Kosongkan bila sudah dicatat terpisah.</small>'}`,'paid',id,'Konfirmasi pembayaran');
     }
-    case 'end': return confirmBox('Akhiri sewa',`Kosongkan ${label(r)} milik ${esc(r.tenant)}? Target listrik akan menjadi OFF dan jadwal, profil, serta foto KTP penghuni dihapus. Riwayat tetap tersimpan. Izin AUTO mengikuti kamar. Periksa balasan OFF sebelum serah terima.`,'vacate',id,'Akhiri sewa',true);
+    case 'end': return confirmBox('Akhiri sewa',`Kosongkan ${label(r)} milik ${esc(r.tenant)}? Target listrik akan menjadi OFF dan jadwal, profil, serta foto KTP penghuni dihapus. Riwayat tetap tersimpan.${r.device?.automatic?' Izin AUTO mengikuti kamar. Periksa balasan OFF sebelum serah terima.':''}`,'vacate',id,'Akhiri sewa',true);
     case 'paid':
     case 'vacate': {
       const payload={version:r.version};
@@ -514,7 +514,8 @@ async function click(button) {
         if (amount.value) payload.cash_amount=Number(amount.value);
       }
       await api('rooms/'+id+'/'+(key==='paid'?'extend':'end'),'POST',payload);
-      return changed(key==='paid'?'Jatuh tempo baru · '+fmt(r.next_due):'Sewa diakhiri. Periksa laporan OFF.');
+      const checkout=r.device?.automatic?'Sewa diakhiri. Periksa laporan OFF.':'Sewa diakhiri.';
+      return changed(key==='paid'?'Jatuh tempo baru · '+fmt(r.next_due):checkout);
     }
     case 'simulation': return demo();
     case 'loadSamples': await api('samples/load','POST'); return changed('52 kamar contoh siap diuji.');
