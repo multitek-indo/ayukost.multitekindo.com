@@ -1,5 +1,7 @@
 # AyuKost R03 · server 1.2.3 dan Arduino WSS 1.0.3
 
+Arsip versi 1.2.3. Panduan terbaru tersedia di [Status MQTT per kamar dan pembaruan VPS 1.2.4](MQTT-STATUS-R04.md).
+
 ## Memperbarui VPS yang sudah terpasang
 
 Gunakan checkout tepercaya untuk revisi yang sudah lulus QA. Perintah ini dijalankan dari akar revisi tersebut pada VPS Debian/Ubuntu dengan satu layanan ayukost.service, runtime /opt/ayukost dan SQLite di /var/lib/ayukost. Siapkan terminal interaktif, koneksi paket Python, ruang untuk rilis baru dan cadangan, serta jadwal pemeliharaan. Hindari perubahan sewa selama perpindahan versi.

@@ -6,10 +6,14 @@ const currentDevice = n => mqttData.devices.find(d => d.room === Number(n));
 const messageTime = seconds => new Date(seconds*1000).toLocaleString('id-ID',
   {day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',second:'2-digit',timeZone:'Asia/Jakarta'})+' WIB';
 const kindName = d => ({sim:'Simulator', bench:'ESP32 uji', esp32:'ESP32'})[d.kind] || 'Perangkat';
-const deviceState = d => !d.configured ? 'empty' : d.warning ? 'off' : d.online ? 'active' : 'grace';
-const deviceLabel = d => !d.configured ? 'Belum diatur' : d.warning || (d.online ?
-  kindName(d)+' online' : d.connected ? 'Menunggu balasan' : 'Menghubungkan');
-const summaryNames = {active:'Online',grace:'Menunggu',off:'Gangguan',empty:'Belum diatur'};
+const presenceLabels = {
+  online:['active','Online'], retrying:['grace','Mencoba ulang'], fault:['off','Gangguan'],
+  unseen:['empty','Belum terdeteksi'], unconfigured:['empty','Belum diatur']
+};
+// Older API responses may be briefly visible during a runtime rollback.
+const presenceOf = d => d.presence || (!d.configured?'unconfigured':d.warning?'fault':d.online?'online':'retrying');
+const deviceState = d => presenceLabels[presenceOf(d)][0];
+const deviceLabel = d => d.warning || (d.online ? kindName(d)+' online' : presenceLabels[presenceOf(d)][1]);
 
 function brokerFields(b) {
   return `<label>Host, IPv4 atau URL WSS<input required name="host" value="${esc(b.host)}" maxlength="300"
@@ -30,7 +34,7 @@ function brokerSummary(b) {
   const count=inherited.filter(d=>d.connected).length;
   const transport=b.tls && b.port===443?'WSS /mqtt':b.tls?'MQTT TLS':'MQTT lokal';
   const warning=inherited.find(d=>!d.connected && d.warning)?.warning;
-  const status=count ? 'Terhubung untuk '+count+' dari '+inherited.length+' kamar.' : warning ? '' : 'Menghubungkan…';
+  const status=count ? 'Langganan topik balasan diterima untuk '+count+' dari '+inherited.length+' kamar.' : warning ? '' : 'Menghubungkan…';
   return [transport+' · '+b.host+':'+b.port, status, warning].filter(Boolean).join(' ');
 }
 function affectedRooms(room) {
@@ -50,13 +54,17 @@ function operationSummary(b) {
     'AUTO tersimpan '+o.stored,
     'AUTO offline '+o.offline_auto.length,
     'Target berbeda '+o.mismatch.length,
-    'Timeout sesi '+o.timeouts,
+    'Timeout operasional '+(o.operational_timeouts ?? o.timeouts),
     'Antrean log '+o.log_queue
   ];
   if (o.paused) details.push('SET otomatis ditahan karena pencatatan tertunda');
   if (b.monitor_only && o.stored) details.push('Periksa AUTO tersimpan sebelum melepas pengunci');
-  const warn=o.stale||o.paused||o.offline_auto.length||o.mismatch.length||(b.monitor_only&&o.stored);
-  return '<div class="'+(warn?'notice':'preview')+'">'+esc(details.join(' · '))+'</div>';
+  const faults=b.devices.filter(d=>presenceOf(d)==='fault').length;
+  if (faults) details.unshift('Gangguan di '+faults+' kamar');
+  const warn=faults||o.stale||o.paused||o.offline_auto.length||o.mismatch.length||(b.monitor_only&&o.stored);
+  const totals=o.initial_timeouts==null?'':'<small>Ping awal tanpa balasan '+esc(o.initial_timeouts)+
+    ' · Total timeout sesi '+esc(o.timeouts)+' · Penghitung dimulai ulang saat kanal dibuat ulang.</small>';
+  return '<div class="'+(warn?'notice':'preview')+'">'+esc(details.join(' · '))+'</div>'+totals;
 }
 function mqttPage(b) {
   mqttData=b;
@@ -89,8 +97,8 @@ function deviceMetrics() {
   const units=mqttData.devices;
   const metrics=[
     ['mainMetric','Kamar terdaftar',units.length,'building','900 VA per kamar'],
-    ['planned','Broker tersambung',units.filter(d=>d.connected).length,'wifi','Kamar dengan jalur MQTT'],
-    ['active','Perangkat online',units.filter(d=>d.online).length,'check','Balasan diterima'],
+    ['planned','Topik balasan',units.filter(d=>d.connected).length,'wifi','Langganan diterima'],
+    ['active','Perangkat online',units.filter(d=>presenceOf(d)==='online').length,'check','Balasan tanpa gangguan'],
     ['grace','Mode otomatis',units.filter(d=>d.automatic).length,'bolt','Mengikuti jadwal sewa']
   ];
   return metrics.map(([key,title,value,ic,hint])=>`<div class="metric ${key}">
@@ -99,14 +107,19 @@ function deviceMetrics() {
 }
 function deviceCells() {
   const rows=mqttData.devices;
-  const legend=Object.entries(summaryNames).map(([k,title])=>`<button class="${k}" ${action('deviceFilter',k)}
-    aria-pressed="${deviceFilter===k}"><i></i>${title} <b>${rows.filter(d=>deviceState(d)===k).length}</b></button>`).join('');
-  const cells=rows.filter(d=>!deviceFilter||deviceState(d)===deviceFilter).map(d=>{
+  const countFor=k=>rows.filter(d=>presenceOf(d)===k).length;
+  const legend=Object.entries(presenceLabels)
+    .filter(([k])=>k!=='unconfigured'||countFor(k)||deviceFilter===k)
+    .map(([k,[color,title]])=>`<button class="${color}" ${action('deviceFilter',k)}
+    aria-pressed="${deviceFilter===k}"><i></i>${title} <b>${countFor(k)}</b></button>`).join('');
+  const cells=rows.filter(d=>!deviceFilter||presenceOf(d)===deviceFilter).map(d=>{
     const text=esc(`Kamar ${num(d.room)} · ${deviceLabel(d)} · ${d.custom?'Khusus':'Utama'}`);
     return `<button class="cell ${deviceState(d)} ${d.custom?'custom':''}" ${action('device',d.room)}
       aria-label="${text}" title="${text}">${num(d.room)}${icon(d.automatic?'bolt':d.configured?'wifi':'plus',15)}</button>`;
   }).join('');
-  return `<div class="legend">${legend}</div>${cells?`<div class="grid">${cells}</div>`:noData('Tidak ada perangkat dalam filter ini.')}
+  const guide=countFor('unseen') && (!deviceFilter||deviceFilter==='unseen') ?
+    '<p class="deviceHint">Belum terdeteksi berarti belum ada balasan yang cocok. Jika ESP32 sudah dipasang, pilih kamar lalu <strong>Periksa jalur koneksi</strong>.</p>' : '';
+  return `<div class="legend">${legend}</div>${guide}${cells?`<div class="grid">${cells}</div>`:noData('Tidak ada perangkat dalam filter ini.')}
     <div class="deviceNote"><span>${icon('bolt',15)}Otomatis</span><span>${icon('wifi',15)}Pantau</span><span><i></i>Broker khusus</span></div>`;
 }
 function deviceStatus(d,ack={}) {
@@ -122,11 +135,17 @@ function deviceStatus(d,ack={}) {
       ${pair('Lokasi',esc(roomById(d.room)?.location || 'Belum diatur'))}
       ${pair('Target jadwal',powerLabel(d.target))}
       ${pair('Laporan rutin',waiting?'Menunggu pembaruan':powerLabel(d.reported))}
-      ${pair('Waktu laporan rutin',!waiting && d.seen?messageTime(d.seen):'—')}
+      ${pair('Laporan terakhir sesi ini',!waiting && d.seen?messageTime(d.seen):'—')}
+      ${pair('Balasan pertama papan',d.first_reply_at?stamp(d.first_reply_at)+' WIB':'Belum tercatat')}
+      ${pair('Ping gagal beruntun',d.missed_pings??'—')}
+      ${pair('Ping awal tanpa balasan',d.initial_timeouts??'—')}
+      ${pair('Timeout operasional',d.initial_timeouts==null?'—':d.timeouts-d.initial_timeouts)}
       ${pair('Firmware',esc(d.firmware||'Belum dilaporkan'))}
       ${pair('ID papan',esc(d.board||'Belum dilaporkan'))}
       ${pair('Kontak bantu',d.contact==null?'Belum terverifikasi':powerLabel(d.contact))}
       ${pair('ACK otomatis terakhir',d.ack?messageTime(d.ack):'—')}</dl>
+    ${presenceOf(d)==='unseen'?'<p>Belum ada balasan yang cocok sejak pencatatan dimulai. Jika papan sudah terpasang, periksa daya, Wi-Fi, ID dan izin topik.</p>':''}
+    ${presenceOf(d)==='retrying'?'<p>Menunggu balasan baru. Dua ping beruntun tanpa balasan memicu status Gangguan.</p>':''}
     <small>ACK mengonfirmasi output logis. Status kontak memerlukan input terpisah. Tegangan belum diukur.</small>
     ${mqttData.monitor_only&&d.stored_automatic?'<p>AUTO tersimpan, terkunci oleh server.</p>':''}
     ${d.online && d.kind==='esp32' && d.reported!==d.target ? '<p>Target jadwal berbeda dari laporan perangkat. Periksa mode dan koneksi.</p>':''}

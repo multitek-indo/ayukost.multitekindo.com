@@ -1,4 +1,4 @@
-"""Single-process MQTT bridge. Runtime telemetry is intentionally not persisted."""
+"""Single-process MQTT bridge. Live state is volatile. First board contact is recorded."""
 import asyncio
 import json
 import logging
@@ -19,6 +19,8 @@ from storage import cipher, db, digest
 logger = logging.getLogger("uvicorn.error")
 INTERVAL = 30
 TIMEOUT = 12
+MISSES_FOR_ALARM = 2
+PUBLISH_TIMEOUT = "Publikasi belum terkonfirmasi. Menunggu ping baru."
 
 MQTT_WSS_PORT = 443
 MQTT_WS_PATH = "/mqtt"
@@ -81,8 +83,15 @@ def mqtt_connection_options(unit):
 
 
 def write_events(rows):
+    # First board contact is queued once per room alongside audit events.
+    # No heartbeat writes, output restoration, binding or control changes.
+    markers = [(at, n) for at, action, n in rows if action is None]
+    events = [row for row in rows if row[1] is not None]
     with db(True) as con:
-        con.executemany("INSERT INTO events(at,actor,action,room) VALUES(?, 'MQTT',?,?)", rows)
+        if markers:
+            con.executemany("UPDATE devices SET first_reply_at=? WHERE room=? AND first_reply_at=0", markers)
+        if events:
+            con.executemany("INSERT INTO events(at,actor,action,room) VALUES(?, 'MQTT',?,?)", events)
 
 
 class AuditQueue:
@@ -99,6 +108,9 @@ class AuditQueue:
     async def append(self, room, action):
         # At capacity apply backpressure. Do not silently drop events.
         await self.queue.put((int(time.time()), action, room))
+
+    async def first_reply(self, room, at):
+        await self.queue.put((at, None, room))
 
     async def run(self):
         while True:
@@ -144,6 +156,7 @@ def read_config(con):
                           username=profile["username"], tls=bool(profile["tls"]),
                           saved=bool(profile["secret"]), custom=bool(r["host"]),
                           control_version=r["control_version"], bound_board=r["bound_board"],
+                          first_reply_at=r["first_reply_at"],
                           stored_automatic=bool(r["automatic"]),
                           sample=bool(r["sample"]), automatic=bool(r["automatic"]) and not MONITOR_ONLY,
                           target=details(row, day)["on"], version=r["version"],
@@ -166,6 +179,14 @@ def control_revision(u, status):
     # Dialog must describe the same profile, lease, board and live session.
     return digest(repr((control_key(u), status.get("connection"), status.get("board"),
                         status.get("reported"), status.get("kind"))))
+
+
+def expected_reply(unit, device):
+    # Simulator history lasts only for this channel. Never hide a stored AUTO
+    # assignment while waiting for a board's first post-upgrade reply.
+    return bool((device and (device.seen or device.first_reply_at))
+                or unit.get("first_reply_at") or unit.get("stored_automatic")
+                or unit.get("automatic") or unit.get("bound_board"))
 
 
 @dataclass
@@ -197,6 +218,10 @@ class Device:
     ping_key: tuple | None = None
     confirmed: tuple | None = None
     timeouts: int = 0
+    initial_timeouts: int = 0
+    missed_pings: int = 0
+    first_reply_at: int = 0
+    publish_failed: bool = False
 
     def invalidate(self):
         self.finish_probe(False)
@@ -276,6 +301,8 @@ class Device:
         self.pending = {}
         self.reported, self.kind = msg["on"], msg["kind"]
         self.seen, self.last_rx = int(time.time()), time.monotonic()
+        self.missed_pings = 0
+        self.publish_failed = False
         self.due = self.last_rx + INTERVAL
         self.warning = f"Gangguan ESP32 · {self.fault}" if self.fault else ""
         self.finish_probe(True)
@@ -407,6 +434,10 @@ class Channel:
             prior = d.fault
             if not d.accept(msg.payload, msg.retain):
                 continue
+            if (sent == "ping" and d.kind in ("bench", "esp32")
+                    and not d.first_reply_at and not self.units[d.room].get("first_reply_at")):
+                d.first_reply_at = d.seen
+                await self.bridge.audit.first_reply(d.room, d.seen)
             if sent == "set":
                 outcome = d.warning or ("ACK ON" if d.reported else "ACK OFF")
                 await self.bridge.audit.append(d.room, f"{d.kind} · {outcome}")
@@ -428,10 +459,14 @@ class Channel:
             missed = d.pending["op"]
             d.invalidate()
             d.timeouts += 1
-            d.warning = "Tidak ada balasan ESP32"
             d.due = now + INTERVAL - TIMEOUT
             if missed == "set":
+                d.warning = "ACK perintah SET belum diterima. Periksa perangkat."
                 await self.bridge.audit.append(n, "Batas waktu ACK terlewati. Periksa perangkat.")
+            else:
+                d.missed_pings += 1
+                if not expected_reply(u, d):
+                    d.initial_timeouts += 1
         automatic = not MONITOR_ONLY and u["automatic"] and not u["sample"] and d.kind == "esp32"
         mismatched_board = u.get("bound_board") and u["bound_board"] != d.board
         key = control_key(u) if "control_version" in u else None
@@ -455,6 +490,7 @@ class Channel:
         pending = d.pending
         try:
             await client.publish(u["cmd"], payload, qos=1, retain=False)
+            d.publish_failed = False
         except (TimeoutError, MqttError) as exc:
             # aiomqtt 2.4 wraps a missing PUBACK. Actual transport errors
             # still propagate to run(), which reconnects the entire channel.
@@ -463,9 +499,10 @@ class Channel:
             if d.pending is pending:
                 d.invalidate()
                 d.timeouts += 1
-                d.warning = "Publikasi belum terkonfirmasi. Menunggu ping baru."
+                d.publish_failed = True
                 d.due = time.monotonic() + 5
                 if pending.get("op") == "set":
+                    d.warning = "Publikasi SET belum terkonfirmasi. Periksa perangkat."
                     await self.bridge.audit.append(n, d.warning)
 
 
@@ -526,9 +563,27 @@ class Bridge:
         d = channel.devices.get(unit["room"]) if channel else None
         online = bool(d and d.live())
         warning = (channel.error or (d.warning if d else "")) if channel else ""
+        if not warning and d and d.publish_failed:
+            warning = PUBLISH_TIMEOUT
         if online and unit.get("bound_board") and unit["bound_board"] != d.board:
             warning = "Identitas papan berubah. Periksa kamar dan konfirmasi ulang AUTO."
+        if unit["key"] is None:
+            presence = "unconfigured"
+        elif warning:
+            presence = "fault"
+        elif online:
+            presence = "online"
+        elif not expected_reply(unit, d):
+            presence = "unseen"
+        elif d and d.missed_pings >= MISSES_FOR_ALARM:
+            presence = "fault"
+            warning = f"{d.missed_pings} ping berturut-turut tanpa balasan. Periksa jalur koneksi."
+        else:
+            presence = "retrying"
         return dict(configured=unit["key"] is not None, connected=bool(d and d.connected),
+                    presence=presence, missed_pings=d.missed_pings if d else 0,
+                    first_reply_at=unit.get("first_reply_at") or (d.first_reply_at if d else 0),
+                    initial_timeouts=d.initial_timeouts if d else 0,
                     online=online, reported=d.reported if online else None,
                     kind=d.kind if online else "", seen=d.seen if d else 0,
                     ack=d.ack if d else 0, pending=d.pending.get("op") if d else None,
@@ -545,6 +600,8 @@ class Bridge:
 
     def overview(self, devices):
         age = int(time.monotonic() - self.last_snapshot) if self.last_snapshot else None
+        timeouts = sum(d.get("timeouts", 0) for d in devices)
+        initial = sum(d.get("initial_timeouts", 0) for d in devices)
         return dict(snapshot_age=age, stale=age is None or age > 10,
                     log_queue=self.audit.queue.qsize() + self.audit.inflight,
                     log_failed=self.audit.failed, paused=self.audit.paused,
@@ -552,4 +609,4 @@ class Bridge:
                     offline_auto=[d["room"] for d in devices if d["automatic"] and not d["online"]],
                     mismatch=[d["room"] for d in devices if d["automatic"] and d["online"]
                               and d.get("reported") != d["target"]],
-                    timeouts=sum(d.get("timeouts", 0) for d in devices))
+                    timeouts=timeouts, initial_timeouts=initial, operational_timeouts=timeouts-initial)

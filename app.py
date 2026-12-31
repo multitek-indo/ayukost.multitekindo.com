@@ -35,7 +35,7 @@ COOKIE = "ayukost_session"
 LIFETIME = 8 * 3600
 SECURE = os.getenv("AYUKOST_HTTPS") == "1"
 HOSTS = {h.strip().lower() for h in os.getenv("AYUKOST_HOSTS", "127.0.0.1,localhost").split(",") if h.strip()}
-VERSION = "1.2.3"
+VERSION = "1.2.4"
 WEB = Path(__file__).parent / "web"
 logger = logging.getLogger("uvicorn.error")
 

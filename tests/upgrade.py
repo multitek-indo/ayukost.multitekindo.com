@@ -16,7 +16,7 @@ def run(*args):
     return subprocess.check_output(args, text=True).strip()
 
 
-def perform(script, initial=False):
+def perform(script, initial=False, needs_reset=True):
     p = pexpect.spawn("sudo", ["env","PATH="+os.environ["PATH"],"bash",str(script), *([] if initial else ["--preproduction"])],
                       timeout=160, encoding="utf-8", echo=False)
     p.logfile_read = sys.stdout
@@ -25,7 +25,7 @@ def perform(script, initial=False):
         for question in ("Kata sandi awal admin", "Ulangi kata sandi"):
             p.expect_exact(question)
             p.sendline(pw)
-    if not initial:
+    if not initial and needs_reset:
         pw = secrets.token_urlsafe(24)
         for question in ("Password sementara untuk reset pengguna", "Ulangi password sementara"):
             p.expect_exact(question)
@@ -62,13 +62,13 @@ with tempfile.TemporaryDirectory() as folder:
                    input=b"[Service]\nEnvironment=AYUKOST_HOSTS=127.0.0.1,ayukost.example\nEnvironment=AYUKOST_HTTPS=1\n",
                    stdout=subprocess.DEVNULL,check=True)
     perform("deploy/upgrade.sh")
-    assert "mqtt-1" in health() and '"version":"1.2.3"' in health()
+    assert "mqtt-1" in health() and '"version":"1.2.4"' in health()
     assert '"monitor_only":true' in health()
     print("PASS preproduction monitor-only guard")
     pid = run("systemctl", "show", "ayukost.service", "--property=MainPID", "--value")
     run("sudo", "bash", "deploy/upgrade.sh", "--check")
     sql("UPDATE devices SET automatic=1 WHERE room=15")
-    for option in ("--check", "--rollback-r03"):
+    for option in ("--check", "--rollback-r04"):
         result = subprocess.run(["sudo", "bash", "deploy/upgrade.sh", option], capture_output=True, text=True)
         assert result.returncode != 0 and "Ada kamar otomatis" in result.stderr
     assert pid == run("systemctl", "show", "ayukost.service", "--property=MainPID", "--value")
@@ -77,6 +77,7 @@ with tempfile.TemporaryDirectory() as folder:
     assert "simulation" in health()
     assert key == run("sudo","sha256sum","/var/lib/ayukost/broker.key")
     assert sql("SELECT count(*) FROM devices") == "[(60,)]"
+    assert sql("SELECT count(*) FROM devices WHERE first_reply_at=0") == "[(60,)]"
     assert sql("SELECT count(*) FROM users") == "[(2,)]"
     assert sql("SELECT host,active FROM broker") == "[('broker.example', 0)]"
     assert sql("SELECT tenant,paid,grace FROM rooms WHERE id=41") == "[('QA', 4, 3)]"
@@ -93,9 +94,37 @@ with tempfile.TemporaryDirectory() as folder:
                 dest+"/ayukost.sqlite3")
     assert check == "('QA', 4)"
     print("PASS offline preparation of real backup from upgraded service")
-    run("sudo","bash","deploy/upgrade.sh","--rollback-r03")
+    run("sudo","bash","deploy/upgrade.sh","--rollback-r04")
     assert not Path(drop, "90-ayukost-monitor-only.conf").exists()
     assert "mqtt-1" not in health() and "simulation" in health()
     assert sql("SELECT count(*) FROM users") == "[(2,)]"
     print("PASS rollback + retained data")
+
+    # Exercise the exact pre-production predecessor when present in Git history.
+    r03 = "f4f259f11dc891538f5cca0d4b169b52e9eed12a"
+    if subprocess.run(["git","cat-file","-e",r03+"^{commit}"]).returncode == 0:
+        path = Path(folder)/"r03"
+        path.mkdir()
+        subprocess.run(["tar","-x","-C",str(path)],
+                       input=subprocess.check_output(["git","archive",r03]),check=True)
+        # Only the disposable CI database. Undo the additive column left by
+        # the previous rollback to reproduce an unmodified 1.2.3 schema.
+        sql("ALTER TABLE devices DROP COLUMN first_reply_at")
+        perform(path/"deploy/upgrade.sh", needs_reset=False)
+        assert '"version":"1.2.3"' in health() and '"monitor_only":true' in health()
+        result = subprocess.run(["sudo","bash","deploy/upgrade.sh","--rollback-r04"],capture_output=True)
+        assert result.returncode != 0 and b"Checkpoint tidak cocok" in result.stderr
+        assert '"version":"1.2.3"' in health()
+        perform("deploy/upgrade.sh", needs_reset=False)
+        assert '"version":"1.2.4"' in health() and '"monitor_only":true' in health()
+        assert sql("SELECT count(*) FROM devices WHERE first_reply_at=0") == "[(60,)]"
+        sql("UPDATE devices SET first_reply_at=1700000000 WHERE room=15")
+        run("sudo","bash","deploy/upgrade.sh","--rollback-r04")
+        assert '"version":"1.2.3"' in health() and '"monitor_only":true' in health()
+        assert sql("SELECT first_reply_at FROM devices WHERE room=15") == "[(1700000000,)]"
+        assert sql("SELECT tenant,paid,grace FROM rooms WHERE id=41") == "[('QA', 4, 3)]"
+        assert key == run("sudo","sha256sum","/var/lib/ayukost/broker.key")
+        print("PASS 1.2.3 -> 1.2.4 -> 1.2.3, Pantau guard, key, first contact and room preserved")
+    else:
+        print("SKIP 1.2.3 history unavailable")
     run("sudo","systemctl","disable","--now","ayukost.service")

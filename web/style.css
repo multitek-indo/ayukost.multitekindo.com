@@ -403,6 +403,10 @@ dd{font-weight:600;text-align:right}
 .mqttMetrics .metric:hover{transform:none;box-shadow:var(--shade)}
 .mqttMetrics .metric:not(.mainMetric) .metricTitle{max-width:calc(100% - 40px)}
 .deviceLayout p,.deviceLayout .preview p{font-size:13px}
+#operationSummary>small{display:block;color:var(--sub);font-size:12px;margin:8px 2px;line-height:1.5}
+#operationSummary .notice{margin:18px 0 0;background:light-dark(#fff5e1,#483922);color:light-dark(#8d5002,#ffc96b)}
+.deviceMap .deviceHint{background:var(--bg);color:var(--sub);padding:10px 12px;margin:-5px 0 16px;border-radius:9px;line-height:1.5}
+.deviceMap .deviceHint strong{color:var(--ink)}
 #brokerSummary{padding:10px 12px;border-radius:9px;background:var(--bg);font-size:13px;overflow-wrap:anywhere}
 .deviceLayout label{margin-top:14px}
 .deviceLayout .check,.topics{margin-top:32px}

@@ -52,12 +52,15 @@ restore() {
     health '"service":"ayukost"' || fail 'Periksa journalctl -u ayukost.service -n 50'
     echo 'Versi sebelumnya aktif. Database dan kunci dipertahankan.'
 }
-if [[ ${1:-} == --rollback || ${1:-} == --rollback-r03 ]]; then
+if [[ ${1:-} == --rollback || ${1:-} == --rollback-r03 || ${1:-} == --rollback-r04 ]]; then
     [[ $# == 1 && -f "$BACK/last-runtime" ]] || fail 'Tidak ada checkpoint.'
     previous=$(cat "$BACK/last-runtime")
-    if [[ $1 == --rollback-r03 ]]; then
-        [[ -f "$previous/to-release" && $(cat "$previous/to-release") == "$(realpath "$APP")" ]] ||
-            fail 'Checkpoint tidak cocok dengan runtime R03 yang sedang terpasang.'
+    if [[ $1 != --rollback ]]; then
+        expected_version=1.2.4
+        if [[ $1 == --rollback-r03 ]]; then expected_version=1.2.3; fi
+        [[ -f "$previous/to-release" && $(cat "$previous/to-release") == "$(realpath "$APP")" ]] &&
+            grep -Fxq "VERSION = \"$expected_version\"" "$APP/app.py" ||
+            fail "Checkpoint tidak cocok dengan runtime $expected_version yang sedang terpasang."
         preproduction=1
         check_monitor
     fi
@@ -172,7 +175,7 @@ if [[ $preproduction == 1 && ! -e "$GUARD" ]]; then
 fi
 systemctl daemon-reload
 systemctl start ayukost.service
-health '"version":"1.2.3"' || fail 'Pemeriksaan HTTP gagal.'
+health '"version":"1.2.4"' || fail 'Pemeriksaan HTTP gagal.'
 if [[ $preproduction == 1 ]]; then
     health '"monitor_only":true' || fail 'Pengunci pra-produksi tidak aktif.'
 fi
@@ -180,5 +183,5 @@ curl -fsS --noproxy '*' --max-time 5 http://127.0.0.1:18960/api/health
 echo
 printf '%s\n' "$backup" > "$BACK/last-runtime.new"
 mv -T "$BACK/last-runtime.new" "$BACK/last-runtime"
-echo 'AyuKost 1.2.3 aktif. Drop-in systemd termasuk Cloudflare dipertahankan.'
+echo 'AyuKost 1.2.4 aktif. Drop-in systemd termasuk Cloudflare dipertahankan.'
 echo "Checkpoint runtime tersimpan di $backup"

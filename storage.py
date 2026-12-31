@@ -161,7 +161,8 @@ def migrate():
             room INTEGER PRIMARY KEY REFERENCES rooms(id), automatic INTEGER DEFAULT 0,
             host TEXT DEFAULT '', port INTEGER DEFAULT 8883, username TEXT DEFAULT '',
             secret BLOB, tls INTEGER DEFAULT 1, revision INTEGER DEFAULT 0)""")
-        for name, declaration in (("control_version", "INTEGER NOT NULL DEFAULT 0"),
+        for name, declaration in (("first_reply_at", "INTEGER NOT NULL DEFAULT 0"),
+                                  ("control_version", "INTEGER NOT NULL DEFAULT 0"),
                                   ("bound_board", "TEXT NOT NULL DEFAULT ''")):
             if name not in {r["name"] for r in con.execute("PRAGMA table_info(devices)")}:
                 con.execute(f"ALTER TABLE devices ADD COLUMN {name} {declaration}")
