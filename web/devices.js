@@ -134,6 +134,10 @@ function deviceStatus(d,ack={}) {
       ${pair('Koneksi broker',d.connected?'Terhubung':d.configured?'Terputus':'Belum diatur')}
       ${pair('Lokasi',esc(roomById(d.room)?.location || 'Belum diatur'))}
       ${pair('Target jadwal',powerLabel(d.target))}
+      ${pair('Override manual',d.manual_override?'Aktif':'Tidak aktif')}
+      ${pair('Target manual',powerLabel(d.manual_target))}
+      ${pair('ACK manual ESP32',d.manual_ack_at?messageTime(d.manual_ack_at):d.manual_override?(d.manual_sent?'SET terkirim · menunggu ACK':'Menunggu SET'):'—')}
+      ${pair('Sisa override',d.manual_override?`${d.manual_remaining} detik`:'—')}
       ${pair('Laporan rutin',waiting?'Menunggu pembaruan':powerLabel(d.reported))}
       ${pair('Laporan terakhir sesi ini',!waiting && d.seen?messageTime(d.seen):'—')}
       ${pair('Balasan pertama papan',d.first_reply_at?stamp(d.first_reply_at)+' WIB':'Belum tercatat')}
@@ -157,6 +161,62 @@ function deviceStatus(d,ack={}) {
     <div class="actions"><button class="secondary" ${action('probe',d.room)} ${d.connected?'':'disabled'}>Uji balasan</button>
     <button class="${d.automatic?'dangerText':'secondary'}" ${action('modeConfirm',d.room)}
       ${!d.stored_automatic&&(mqttData.monitor_only||!d.online||d.warning||d.kind!=='esp32'||d.sample)?'disabled':''}>${d.stored_automatic?'Hentikan otomatis':'Aktifkan otomatis'}</button></div>`;
+}
+function manualBlock(d) {
+  if (mqttData.monitor_only) return 'Monitor Only mengunci semua perintah ON/OFF.';
+  if (d.manual_override) return 'Override aktif. Batalkan terlebih dahulu untuk mengirim target baru.';
+  if (!d.stored_automatic || !d.automatic) return 'Aktifkan mode Otomatis terlebih dahulu.';
+  if (d.sample) return 'Kamar berisi data contoh.';
+  if (!d.online || !d.connected || d.warning) return 'Perlu ESP32 online dengan koneksi dan identitas sehat.';
+  if (d.kind!=='esp32' || !d.bound_board || d.bound_board!==d.board) return 'Identitas papan belum dikonfirmasi oleh AUTO.';
+  if (!d.control_revision) return 'Revisi kontrol belum tersedia. Muat ulang status.';
+  return '';
+}
+function manualButtons(d) {
+  const reason=manualBlock(d);
+  const disabled=reason?'disabled':'';
+  return `<section class="preview benchPanel" id="manualButtons">
+    <strong>Override fisik · maksimal 5 menit</strong>
+    <p>${reason || 'Permintaan berlaku 300 detik; setelah itu kontrol kembali ke jadwal terbaru.'}</p>
+    <div class="actions">
+      <button class="primary" ${action('manualOn',d.room)} ${disabled}>Kirim ON</button>
+      <button class="secondary" ${action('manualOff',d.room)} ${disabled}>Kirim OFF</button>
+      ${d.manual_override?`<button class="dangerText" ${action('manualCancel',d.room)}>Kembali ke Otomatis</button>`:''}
+    </div>
+    <small id="manualResult" role="status"></small>
+  </section>`;
+}
+async function sendManual(d,target) {
+  const buttons=$('#manualButtons');
+  if (!data?.user.admin || !buttons || manualBlock(d)) return;
+  const label=powerLabel(target);
+  if (!window.confirm(`Kirim ${label} ke ${d.device} (kamar ${num(d.room)}) selama maksimal 5 menit? Periksa kontak relay secara terpisah.`)) return;
+  buttons.querySelectorAll('button').forEach(button=>button.disabled=true);
+  const output=$('#manualResult');
+  output.textContent='Mengirim permintaan ke server…';
+  try {
+    const result=await api('mqtt/'+d.room+'/manual','POST',
+      {target,duration:300,control_revision:d.control_revision},AbortSignal.timeout(10000));
+    if (!result.accepted || result.room!==d.room || result.device!==d.device || result.target!==target || !result.revision)
+      throw Error('Penerimaan server tidak cocok dengan permintaan.');
+    output.textContent=`Diterima server · target ${label} · berlaku sampai ${messageTime(result.expires)}. Menunggu ACK ESP32; kontak relay ditampilkan terpisah.`;
+  } catch (err) {
+    output.textContent='Permintaan tidak terkonfirmasi. '+err.message;
+  } finally {
+    if (buttons.isConnected) {
+      const message=output.textContent;
+      buttons.outerHTML=manualButtons(currentDevice(d.room));
+      $('#manualResult').textContent=message;
+    }
+  }
+}
+async function cancelManual(d) {
+  if (!data?.user.admin || !d.manual_override || !d.manual_revision) return;
+  try {
+    await api('mqtt/'+d.room+'/manual','DELETE',{revision:d.manual_revision},AbortSignal.timeout(10000));
+  } catch (err) {
+    $('#manualResult').textContent='Override tidak dibatalkan. '+err.message;
+  }
 }
 function benchBlock(d) {
   if (mqttData.monitor_only) return 'Mode pantau server mengunci semua perintah ON/OFF.';
@@ -208,6 +268,7 @@ function deviceDialog(d) {
     <div id="benchButtons">${benchButtons(d)}</div>
     <small id="benchResult" role="status"></small>
     </section>
+    ${manualButtons(d)}
     <button class="secondary wide traceButton" ${action('trace',d.room)}>${icon('wifi',17)}Periksa jalur koneksi</button>
     <div id="deviceStatus" data-number="${d.room}">${deviceStatus(d)}</div>
     <small id="probeResult" role="status"></small>
@@ -311,6 +372,10 @@ async function pollDevices() {
         delete bench.dataset.on;
       }
       $('#benchButtons').innerHTML=benchButtons(unit);
+      const manual=$('#manualButtons');
+      const manualMessage=$('#manualResult')?.textContent || '';
+      manual.outerHTML=manualButtons(unit);
+      $('#manualResult').textContent=manualMessage;
       detail.innerHTML=deviceStatus(unit,bench.dataset);
       const probe=$('#probeResult');
       if (probe?.dataset.stale) {
@@ -331,7 +396,7 @@ async function pollDevices() {
     if (serial!==ticket || !host.isConnected) return;
     const detail=$('#deviceStatus');
     if (detail) {
-      dialog.querySelectorAll('#benchButtons button, #deviceStatus button').forEach(b => b.disabled=true);
+      dialog.querySelectorAll('#benchButtons button, #manualButtons button, #deviceStatus button').forEach(b => b.disabled=true);
       $('#probeResult').textContent='Status kedaluwarsa. Tunggu koneksi dasbor pulih.';
       delete $('#probeResult').dataset.token;
       $('#probeResult').dataset.stale='1';

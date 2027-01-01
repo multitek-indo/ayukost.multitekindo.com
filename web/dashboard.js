@@ -455,6 +455,9 @@ async function click(button) {
     case 'startCheck': startManualCheck(currentDevice(id)); return;
     case 'benchOn':
     case 'benchOff': return sendBench(currentDevice(id), key==='benchOn');
+    case 'manualOn':
+    case 'manualOff': return sendManual(currentDevice(id), key==='manualOn');
+    case 'manualCancel': return cancelManual(currentDevice(id));
     case 'saveCheck': return saveCheck(id);
     case 'custom': return deviceSettings(currentDevice(id));
     case 'inherit': return confirmBox('Gunakan broker utama','Hapus kredensial khusus dan kembali ke mode pantau untuk kamar ini?','doInherit',id,'Gunakan broker utama');

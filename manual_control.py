@@ -14,6 +14,9 @@ class Override:
     board: str
     expires: float
     revision: str
+    actor: str = ""
+    ack_at: int = 0
+    sent: bool = False
 
 
 def eligible(unit, status, *, monitor_only, audit_paused):
@@ -28,20 +31,23 @@ def eligible(unit, status, *, monitor_only, audit_paused):
         and bool(unit.get("bound_board"))
         and unit["bound_board"] == status.get("board")
         and bool(status.get("connection"))
+        and bool(status.get("session"))
     )
 
 
 def create_override(unit, status, baseline, target, duration, now, revision,
-                    *, monitor_only, audit_paused):
+                    *, monitor_only, audit_paused, actor=""):
     if not eligible(unit, status, monitor_only=monitor_only,
                     audit_paused=audit_paused):
         raise ValueError("Hardware control unavailable")
+    if status.get("pending") == "set":
+        raise ValueError("A SET is already pending")
     if type(target) is not bool or type(duration) is not int or not 1 <= duration <= MAX_DURATION:
         raise ValueError("Invalid target or duration")
-    if not math.isfinite(now) or not revision:
+    if not math.isfinite(now) or not revision or not isinstance(actor, str):
         raise ValueError("Invalid clock or revision")
     return Override(unit["room"], target, baseline, status["connection"],
-                    status["board"], now + duration, revision)
+                    status["board"], now + duration, revision, actor)
 
 
 def active(override, unit, status, baseline, now, *, monitor_only, audit_paused):

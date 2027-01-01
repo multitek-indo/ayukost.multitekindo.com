@@ -26,6 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 import samples
 import bench_commands
 import mqtt_service
+import manual_control
 from mqtt_service import Bridge, read_config
 from storage import migrate
 from billing import details, today
@@ -35,7 +36,7 @@ COOKIE = "ayukost_session"
 LIFETIME = 8 * 3600
 SECURE = os.getenv("AYUKOST_HTTPS") == "1"
 HOSTS = {h.strip().lower() for h in os.getenv("AYUKOST_HOSTS", "127.0.0.1,localhost").split(",") if h.strip()}
-VERSION = "1.2.4"
+VERSION = "1.2.5"
 WEB = Path(__file__).parent / "web"
 logger = logging.getLogger("uvicorn.error")
 
@@ -178,6 +179,16 @@ class Automation(Payload):
     automatic: bool = Field(strict=True)
     version: int = Field(ge=0, strict=True)
     target: bool
+
+
+class ManualCommand(Payload):
+    target: bool = Field(strict=True)
+    duration: int = Field(ge=1, le=manual_control.MAX_DURATION, strict=True)
+    control_revision: str = Field(min_length=1, max_length=96)
+
+
+class ManualCancel(Payload):
+    revision: str = Field(min_length=1, max_length=96)
 
 
 class Version(Payload):
@@ -541,6 +552,68 @@ def broker(req: Request):
                     monitor_only=mqtt_service.MONITOR_ONLY,
                     tls=bool(main["tls"]), saved=bool(main["secret"]), active=bool(main["active"]),
                     devices=devices, operations=bridge.overview(devices))
+
+
+def check_manual(req, number, command):
+    with authorized(req, admin=True) as (con, user):
+        get_device(con, number)
+        if mqtt_service.MONITOR_ONLY:
+            raise HTTPException(409, "Monitor Only aktif. Perintah manual dikunci oleh server.")
+        unit = read_config(con)[1][number - 1]
+        bridge = req.app.state.bridge
+        status = bridge.status(unit)
+        if command.control_revision != mqtt_service.control_revision(unit, status):
+            raise HTTPException(409, "Profil, sesi, jadwal atau kondisi perangkat berubah. Muat ulang kamar.")
+        try:
+            override = manual_control.create_override(
+                unit, status, mqtt_service.control_key(unit), command.target, command.duration,
+                time.time(), secrets.token_urlsafe(24), monitor_only=mqtt_service.MONITOR_ONLY,
+                audit_paused=bridge.audit.paused, actor=user["name"])
+        except ValueError:
+            raise HTTPException(409, "Override manual memerlukan AUTO dan ESP32 fisik sehat serta terhubung.") from None
+        return unit, status, override, user["name"]
+
+
+@app.post("/api/mqtt/{number}/manual")
+async def manual_command(number: int, command: ManualCommand, req: Request):
+    bridge = req.app.state.bridge
+    unit, status, override, actor = await asyncio.to_thread(check_manual, req, number, command)
+    try:
+        await bridge.install_override(unit, status, override)
+    except ValueError as exc:
+        message = ("Override manual kamar ini masih aktif." if "already active" in str(exc)
+                   else "Profil, sesi atau kondisi perangkat berubah. Muat ulang kamar.")
+        raise HTTPException(409, message) from None
+    try:
+        with db(True) as con:
+            log(con, actor, f"Override manual {'ON' if command.target else 'OFF'} diterima server sampai {int(override.expires)}",
+                number)
+    except sqlite3.Error:
+        bridge.cancel_override(number, override.revision)
+        raise HTTPException(503, "Audit tidak tersimpan. Perintah manual dibatalkan.") from None
+    return dict(accepted=True, room=number, device=unit["device"], target=command.target,
+                expires=int(override.expires), revision=override.revision)
+
+
+@app.delete("/api/mqtt/{number}/manual")
+async def cancel_manual(number: int, command: ManualCancel, req: Request):
+    with authorized(req, admin=True) as (con, user):
+        get_device(con, number)
+    bridge = req.app.state.bridge
+    try:
+        override = bridge.override_for_cancel(number, command.revision)
+    except ValueError:
+        raise HTTPException(409, "Override sudah berakhir atau revisinya berubah. Muat ulang kamar.") from None
+    try:
+        with db(True) as con:
+            log(con, user["name"], f"Override manual {'ON' if override.target else 'OFF'} sampai {int(override.expires)} dibatalkan",
+                number)
+    except sqlite3.Error:
+        raise HTTPException(503, "Audit tidak tersimpan. Override belum dibatalkan.") from None
+    bridge.cancel_override(number, command.revision)
+    await bridge.audit.append(
+        number, f"Override manual dibatalkan aktor={user['name']} target={'ON' if override.target else 'OFF'} lease_sampai={int(override.expires)}")
+    return {"cancelled": True, "room": number, "revision": override.revision}
 
 
 def broker_secret(data, current):

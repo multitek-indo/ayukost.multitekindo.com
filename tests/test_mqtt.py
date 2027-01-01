@@ -3,15 +3,19 @@ import json
 import secrets
 import socket
 import ssl
+import sqlite3
 import time
 import unittest
+from dataclasses import replace
 from unittest.mock import AsyncMock, patch
 
 from aiomqtt.exceptions import MqttConnectError, MqttError
 from paho.mqtt.client import WebsocketConnectionError
 
+import app
 import mqtt_service as mqtt
 import storage
+from manual_control import create_override
 from test_ayukost import APIBase
 
 
@@ -86,6 +90,69 @@ class BrokerSettings(APIBase):
             request["automatic"] = False
             self.assertEqual(self.http.put("/api/mqtt/15/mode", json=request).status_code, 200)
 
+    def test_manual_override_api_revision_rbac_guard_status_and_cancel(self):
+        with storage.db(True) as con:
+            con.execute("UPDATE broker SET host='broker.example',active=1,revision=1")
+            con.execute("UPDATE devices SET automatic=1,bound_board='board00000001' WHERE room=15")
+        status = dict(configured=True, connected=True, online=True, reported=False, kind="esp32",
+                      warning="", connection="connection1", board="board00000001", session="session1",
+                      pending=None, contact=False, ack=0)
+        with patch.object(mqtt.Bridge, "status", side_effect=lambda unit: dict(status)):
+            device = self.http.get("/api/mqtt").json()["devices"][14]
+            body = dict(target=True, duration=300, control_revision=device["control_revision"])
+            path = "/api/mqtt/15/manual"
+            for invalid in (dict(body, duration=301), dict(body, duration=True),
+                            dict(body, target=1), dict(body, extra="rejected")):
+                self.assertEqual(self.http.post(path, json=invalid).status_code, 422)
+            self.assertEqual(self.http.post(path, json=dict(body, control_revision="stale")).status_code, 409)
+            accepted = self.http.post(path, json=body)
+            self.assertEqual(accepted.status_code, 200, accepted.text)
+            result = accepted.json()
+            self.assertEqual((result["accepted"], result["room"], result["target"]), (True, 15, True))
+            self.assertGreater(result["expires"], int(time.time()))
+            current = self.http.get("/api/mqtt").json()["devices"][14]
+            self.assertTrue(current["manual_override"])
+            self.assertTrue(current["manual_target"])
+            self.assertFalse(current["manual_sent"])
+            self.assertEqual(current["manual_ack_at"], 0)
+            self.assertGreater(current["manual_remaining"], 0)
+            self.assertEqual(self.http.post(path, json=body).status_code, 409)
+            self.assertEqual(self.http.request("DELETE", path, json={"revision":"stale"}).status_code, 409)
+            canceled = self.http.request("DELETE", path, json={"revision":result["revision"]})
+            self.assertEqual(canceled.status_code, 200, canceled.text)
+            self.assertFalse(self.http.get("/api/mqtt").json()["devices"][14]["manual_override"])
+
+            operator = {"username":"operator", "password":secrets.token_urlsafe(20)}
+            self.assertEqual(self.http.post("/api/users", json=operator).status_code, 200)
+            self.login(operator["username"], operator["password"])
+            self.assertEqual(self.http.post(path, json=body).status_code, 403)
+
+            self.login()
+            with patch.object(mqtt, "MONITOR_ONLY", True):
+                self.assertEqual(self.http.post(path, json=body).status_code, 409)
+
+    def test_manual_override_is_removed_when_durable_audit_fails(self):
+        with storage.db(True) as con:
+            con.execute("UPDATE broker SET host='broker.example',active=1,revision=1")
+            con.execute("UPDATE devices SET automatic=1,bound_board='board00000001' WHERE room=15")
+        status = dict(configured=True, connected=True, online=True, reported=False, kind="esp32",
+                      warning="", connection="connection1", board="board00000001", session="session1",
+                      pending=None, contact=False, ack=0)
+        with patch.object(mqtt.Bridge, "status", side_effect=lambda unit: dict(status)):
+            device = self.http.get("/api/mqtt").json()["devices"][14]
+            body = dict(target=True, duration=30, control_revision=device["control_revision"])
+
+            def failing_write(write=False):
+                if write:
+                    raise sqlite3.OperationalError("audit sink unavailable")
+                return storage.db(False)
+
+            with patch.object(app, "db", side_effect=failing_write):
+                response = self.http.post("/api/mqtt/15/manual", json=body)
+            self.assertEqual(response.status_code, 503)
+            self.assertIn("Audit tidak tersimpan", response.text)
+            self.assertFalse(self.http.get("/api/mqtt").json()["devices"][14]["manual_override"])
+
 
 class Transport(unittest.IsolatedAsyncioTestCase):
     def test_diagnostics_are_specific_without_leaking_input(self):
@@ -112,7 +179,8 @@ class Transport(unittest.IsolatedAsyncioTestCase):
 
     async def test_no_set_when_restricted_or_stale(self):
         channel = object.__new__(mqtt.Channel)
-        unit = dict(automatic=True, sample=False, target=True, cmd="test")
+        channel.bridge = mqtt.Bridge()
+        unit = dict(room=15, automatic=True, sample=False, target=True, cmd="test")
         channel.units = {15: unit}
         device = mqtt.Device(15, connected=True, kind="esp32", last_rx=time.monotonic(),
                              reported=False, due=time.monotonic()+30)
@@ -133,6 +201,94 @@ class Transport(unittest.IsolatedAsyncioTestCase):
             await channel.send_one(client, 15)
         self.assertEqual(client.publish.await_count, 1)
 
+    async def test_manual_override_uses_existing_channel_ping_and_set_path(self):
+        bridge = mqtt.Bridge()
+        unit = dict(room=1, key=(0, 1), control_version=1, bound_board="0123456789ab",
+                    version=1, target=False, automatic=True, sample=False,
+                    cmd=mqtt.topic(1, "cmd"))
+        device = mqtt.Device(1, connected=True, kind="esp32", last_rx=time.monotonic(),
+                             reported=False, due=time.monotonic()+30,
+                             board="0123456789ab", session="0123456789abcdef")
+        channel = object.__new__(mqtt.Channel)
+        channel.bridge = bridge
+        channel.error = ""
+        channel.units = {1:unit}
+        channel.devices = {1:device}
+        bridge.channels[(0, 1)] = channel
+        status = bridge.status(unit)
+        override = create_override(unit, status, mqtt.control_key(unit), True, 300,
+                                   time.time(), "lease-revision", monitor_only=False,
+                                   audit_paused=False, actor="admin")
+        bridge.overrides[1] = override
+        client = AsyncMock()
+        client.publish.return_value = None
+        with patch.object(mqtt, "still_current", return_value=True):
+            await channel.send_one(client, 1)
+            ping = json.loads(client.publish.await_args.args[1])
+            self.assertEqual(ping["op"], "ping")
+            self.assertEqual(client.publish.await_args.args[0], unit["cmd"])
+            self.assertTrue(device.accept(json.dumps({
+                "room":1, "device":mqtt.device_id(1), "id":ping["id"], "op":"ping",
+                "kind":"esp32", "on":False, "session":device.session, "board":device.board
+            })))
+            await channel.send_one(client, 1)
+            manual_set = json.loads(client.publish.await_args.args[1])
+            self.assertTrue(bridge.override_view(unit, bridge.status(unit))["manual_sent"])
+            self.assertTrue(device.accept(json.dumps({
+                "room":1, "device":mqtt.device_id(1), "id":manual_set["id"], "op":"set",
+                "kind":"esp32", "on":True, "session":device.session, "board":device.board
+            })))
+            await bridge.record_manual_ack(1, True)
+            bridge.overrides[1] = replace(bridge.overrides[1], expires=time.time()-1)
+            device.due = 0
+            await channel.send_one(client, 1)
+            restore_ping = json.loads(client.publish.await_args.args[1])
+            self.assertEqual(restore_ping["op"], "ping")
+            self.assertTrue(device.accept(json.dumps({
+                "room":1, "device":mqtt.device_id(1), "id":restore_ping["id"], "op":"ping",
+                "kind":"esp32", "on":True, "session":device.session, "board":device.board
+            })))
+            await channel.send_one(client, 1)
+        sent = [json.loads(call.args[1]) for call in client.publish.await_args_list]
+        self.assertEqual([packet["op"] for packet in sent], ["ping", "set", "ping", "set"])
+        self.assertIs(sent[1]["on"], True)
+        self.assertIs(sent[3]["on"], False)
+        self.assertTrue(all(call.args[0] == unit["cmd"] for call in client.publish.await_args_list))
+
+    async def test_manual_target_matching_report_still_publishes_set(self):
+        bridge = mqtt.Bridge()
+        unit = dict(room=1, key=(0, 1), control_version=1, bound_board="0123456789ab",
+                    version=1, target=True, automatic=True, sample=False,
+                    cmd=mqtt.topic(1, "cmd"))
+        device = mqtt.Device(1, connected=True, kind="esp32", last_rx=time.monotonic(),
+                             reported=False, due=time.monotonic()+30,
+                             board="0123456789ab", session="0123456789abcdef")
+        channel = object.__new__(mqtt.Channel)
+        channel.bridge = bridge
+        channel.error = ""
+        channel.units = {1:unit}
+        channel.devices = {1:device}
+        bridge.channels[(0, 1)] = channel
+        override = create_override(unit, bridge.status(unit), mqtt.control_key(unit), False, 60,
+                                   time.time(), "matching-target", monitor_only=False,
+                                   audit_paused=False, actor="admin")
+        bridge.overrides[1] = override
+        client = AsyncMock()
+        client.publish.return_value = None
+        with patch.object(mqtt, "still_current", return_value=True):
+            await channel.send_one(client, 1)
+            ping = json.loads(client.publish.await_args.args[1])
+            self.assertEqual(ping["op"], "ping")
+            self.assertTrue(device.accept(json.dumps({
+                "room":1, "device":mqtt.device_id(1), "id":ping["id"], "op":"ping",
+                "kind":"esp32", "on":False, "session":device.session, "board":device.board
+            })))
+            await channel.send_one(client, 1)
+        command = json.loads(client.publish.await_args.args[1])
+        self.assertEqual(command["op"], "set")
+        self.assertIs(command["on"], False)
+        self.assertTrue(bridge.override_view(unit, bridge.status(unit))["manual_sent"])
+
     async def test_partial_suback_keeps_permitted_rooms_running(self):
         client = AsyncMock()
         client.__aenter__.return_value = client
@@ -147,7 +303,8 @@ class Transport(unittest.IsolatedAsyncioTestCase):
 
         client.messages = messages()
         units = {n:dict(host="broker.example", port=443, tls=True, key=(0,1), username="", secret=None,
-                        state=mqtt.topic(n,"state"), cmd=mqtt.topic(n,"cmd"), automatic=False, room=n)
+                        state=mqtt.topic(n,"state"), cmd=mqtt.topic(n,"cmd"), automatic=False,
+                        target=False, sample=False, room=n)
                  for n in (1,2)}
         bridge = mqtt.Bridge()
         with patch("aiomqtt.Client", return_value=client):

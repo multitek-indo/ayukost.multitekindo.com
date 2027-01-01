@@ -6,7 +6,7 @@ class ManualControlTests(unittest.TestCase):
     def setUp(self):
         self.unit = dict(room=1, automatic=True, sample=False, bound_board="board1")
         self.status = dict(online=True, connected=True, kind="esp32", warning="",
-                           board="board1", connection="session1")
+                           board="board1", connection="session1", session="session1", pending=None)
         self.flags = dict(monitor_only=False, audit_paused=False)
         self.baseline = (1, "profile", 1)
 
@@ -32,7 +32,7 @@ class ManualControlTests(unittest.TestCase):
     def test_reject_ineligible(self):
         for key, value in [("online", False), ("connected", False), ("kind", "bench"),
                            ("kind", "sim"), ("warning", "fault"), ("board", "other"),
-                           ("connection", "")]:
+                           ("connection", ""), ("session", "")]:
             with self.subTest(key=key, value=value):
                 self.assertFalse(eligible(self.unit, dict(self.status, **{key: value}), **self.flags))
         for key, value in [("automatic", False), ("sample", True), ("bound_board", "")]:

@@ -1,8 +1,8 @@
 # AyuKost · MQTT satu ESP32 per kamar
 
-Panduan terbaru tersedia di [Status MQTT per kamar dan pembaruan VPS 1.2.4](MQTT-STATUS-R04.md).
+Panduan terbaru tersedia di [Manual hardware control V1.2.5](MANUAL-HARDWARE-CONTROL.md) dan [status MQTT R04](MQTT-STATUS-R04.md).
 
-Untuk demonstrasi dan penelusuran gangguan, ikuti [panduan diagnostik lapangan WSS 1.0.3](DIAGNOSTIK-LAPANGAN.md). Menu **Periksa jalur koneksi** hanya mengirim satu ping. Tombol ON/OFF tetap khusus LAB.
+Untuk demonstrasi dan penelusuran gangguan, ikuti [panduan diagnostik lapangan WSS 1.0.3](DIAGNOSTIK-LAPANGAN.md). Menu **Periksa jalur koneksi** hanya mengirim satu ping. Kontrol BENCH tetap khusus LAB; kontrol fisik terbatas dijelaskan di [panduan V1.2.5](MANUAL-HARDWARE-CONTROL.md).
 
 Baca [prosedur Wi-Fi, migrasi 1.0.1 dan uji pemulihan](ESP32-WIFI.md) sebelum menyalakan papan.
 
@@ -37,7 +37,7 @@ Gunakan **satu** cara upgrade untuk instalasi yang sudah berjalan. Untuk LAB gun
 ```
 
 - Periksa commit dan hasil QA sebelum menjalankan blok. Bila ada kamar otomatis, upgrade LAB dibatalkan. Tinjau kebutuhan penghuni dan jadwal sebelum beralih ke pantau. Jangan menjalankan dua pengendali untuk perangkat yang sama.
-- Skrip mencadangkan SQLite dan kunci, menyimpan runtime sebelumnya, serta memasang drop-in `/etc/systemd/system/ayukost.service.d/90-ayukost-monitor-only.conf`. Verifikasi `"version":"1.2.4"`, `"monitor_only":true`, dan mode `simulation` atau `monitor`. Pengaturan ini bertahan setelah reboot dan upgrade berikutnya. Jika verifikasi layanan gagal saat upgrade, skrip memulihkan runtime lama. Untuk rollback manual gunakan `bash /opt/ayukost-src/deploy/upgrade.sh --rollback` dan periksa ulang health. Rollback ke versi lama bisa menghilangkan pengunci.
+- Skrip mencadangkan SQLite dan kunci, menyimpan runtime sebelumnya, serta memasang drop-in `/etc/systemd/system/ayukost.service.d/90-ayukost-monitor-only.conf`. Verifikasi `"version":"1.2.5"`, `"monitor_only":true`, dan mode `simulation` atau `monitor`. Pengaturan ini bertahan setelah reboot dan upgrade berikutnya. Jika verifikasi layanan gagal saat upgrade, skrip memulihkan runtime lama. Untuk rollback manual gunakan `bash /opt/ayukost-src/deploy/upgrade.sh --rollback` dan periksa ulang health. Rollback ke versi lama bisa menghilangkan pengunci.
 - Pengunci memblokir aktivasi otomatis dari API dan pengiriman `set` oleh bridge, termasuk untuk profil khusus. Koneksi, langganan dan `ping` tetap aktif. Status relay terakhir tidak diubah. Pengunci tidak mengatur aplikasi lain yang punya akses ke broker.
 - Untuk kembali ke operasi normal, pastikan dulu tidak ada kamar bertanda otomatis di database, perangkat telah diuji fisik dan ada persetujuan operator. Pindahkan hanya drop-in tersebut keluar dari direktori unit, jalankan `systemctl daemon-reload` lalu `systemctl restart ayukost.service`. Verifikasi `"monitor_only":false` dan pantau sebelum mengaktifkan per kamar.
 
@@ -86,7 +86,7 @@ curl -fsS https://ayukost.multitekindo.com/api/health
 journalctl -u ayukost.service -n 25 --no-pager
 ```
 
-Periksa `"version":"1.2.4"`. Penanda `"release":"mqtt-1"` dipertahankan untuk kompatibilitas. Mode awal `simulation` normal jika belum ada broker yang diaktifkan. Muat ulang halaman dengan Ctrl+F5. Untuk kembali ke aplikasi sebelumnya, jalankan `bash /opt/ayukost-src/deploy/upgrade.sh --rollback` sekali dari terminal root. Rollback menghentikan koneksi MQTT jika versi sebelumnya hanya mendukung simulasi. Kode reset yang masih aktif tidak bisa diselesaikan pada versi lama. Selesaikan pemulihan akun sebelum rollback terencana.
+Periksa `"version":"1.2.5"`. Penanda `"release":"mqtt-1"` dipertahankan untuk kompatibilitas. Mode awal `simulation` normal jika belum ada broker yang diaktifkan. Muat ulang halaman dengan Ctrl+F5. Untuk kembali ke aplikasi sebelumnya, jalankan `bash /opt/ayukost-src/deploy/upgrade.sh --rollback` sekali dari terminal root. Rollback menghentikan koneksi MQTT jika versi sebelumnya hanya mendukung simulasi. Kode reset yang masih aktif tidak bisa diselesaikan pada versi lama. Selesaikan pemulihan akun sebelum rollback terencana.
 
 ## Konfigurasi broker
 
