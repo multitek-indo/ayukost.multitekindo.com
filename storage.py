@@ -166,6 +166,9 @@ def migrate():
                                   ("bound_board", "TEXT NOT NULL DEFAULT ''")):
             if name not in {r["name"] for r in con.execute("PRAGMA table_info(devices)")}:
                 con.execute(f"ALTER TABLE devices ADD COLUMN {name} {declaration}")
+        con.execute("""CREATE TABLE IF NOT EXISTS firmware_inventory (
+            room INTEGER PRIMARY KEY REFERENCES rooms(id),
+            board TEXT NOT NULL, version TEXT NOT NULL, seen INTEGER NOT NULL)""")
         # Management data is isolated from billing and MQTT configuration.
         con.execute("""CREATE TABLE IF NOT EXISTS property_settings (
             id INTEGER PRIMARY KEY CHECK(id=1), name TEXT NOT NULL)""")
