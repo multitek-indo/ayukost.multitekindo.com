@@ -154,7 +154,18 @@ install -m 0644 app.py bench_commands.py billing.py samples.py storage.py mqtt_s
 install -d -m 0755 "$release/web"
 install -m 0644 web/* "$release/web/"
 python3 -m venv "$release/.venv"
-"$release/.venv/bin/python" -m pip install --disable-pip-version-check --no-cache-dir --only-binary=:all: -r "$release/requirements.txt"
+# Cache wheels outside the disposable runtime. Resolve dependencies offline first.
+WHEELS=/var/cache/ayukost/wheels
+install -d -m 0700 /var/cache/ayukost "$WHEELS"
+[[ ! -L /var/cache/ayukost && ! -L "$WHEELS" ]] || fail 'Cache wheel tidak valid.'
+[[ $(stat -c '%u:%a' /var/cache/ayukost) == 0:700 && $(stat -c '%u:%a' "$WHEELS") == 0:700 ]] ||
+    fail 'Cache wheel harus dimiliki root dan privat.'
+pip_args=(--disable-pip-version-check --only-binary=:all:)
+if ! "$release/.venv/bin/python" -m pip install "${pip_args[@]}" --no-index --find-links "$WHEELS" -r "$release/requirements.txt"; then
+    echo 'Cache belum lengkap. Mengunduh dependency sebelum pergantian runtime.'
+    "$release/.venv/bin/python" -m pip download "${pip_args[@]}" --find-links "$WHEELS" --dest "$WHEELS" -r "$release/requirements.txt"
+    "$release/.venv/bin/python" -m pip install "${pip_args[@]}" --no-index --find-links "$WHEELS" -r "$release/requirements.txt"
+fi
 "$release/.venv/bin/python" -m pip check
 chmod 0755 "$release"
 install -m 0644 "$UNIT" "$backup/unit"
