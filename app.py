@@ -1198,5 +1198,12 @@ def cashflow_pdf(req: Request, start: date | None = None, end: date | None = Non
                     headers={"Content-Disposition":f'attachment; filename="cashflow-{start}-{end}.pdf"'})
 
 
-app.include_router(ota_api.build_ota_router(authorized))
+def ota_reauthenticate(req, password):
+    attempt = throttle()
+    with authorized(req, admin=True) as (_, user):
+        if not matches(password, user["password"]):
+            raise HTTPException(403, "Kata sandi tidak cocok.")
+    forget_attempt(attempt)
+
+app.include_router(ota_api.build_ota_router(authorized, ota_reauthenticate))
 app.mount("/", StaticFiles(directory=WEB, html=True))
