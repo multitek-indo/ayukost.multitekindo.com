@@ -1,5 +1,7 @@
 # Status MQTT per kamar · R04
 
+Dokumen ini mencatat perubahan versi 1.2.4. Untuk kontrol perangkat keras manual V1.2.5, lihat [panduan kontrol dan rollout](MANUAL-HARDWARE-CONTROL.md).
+
 Server 1.2.4 memperbarui panel **Super Admin → Koneksi MQTT**. Paket Arduino WSS tetap 1.0.3. Perubahan panel tidak mengaktifkan AUTO, mengirim SET tambahan, atau memerlukan penggantian firmware.
 
 ## Membaca peta

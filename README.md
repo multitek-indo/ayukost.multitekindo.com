@@ -1,10 +1,10 @@
 # AyuKost
 
-**[Status perangkat R04 · VPS 1.2.4 dan ESP32 WSS 1.0.3](docs/MQTT-STATUS-R04.md)** · [Paket Arduino IDE](firmware/src/AyuKost_WSS_1.0.3_Arduino_IDE.zip)
+**[Manual hardware control V1.2.5 · ESP32 WSS 1.0.3](docs/MANUAL-HARDWARE-CONTROL.md)** · [Status perangkat R04](docs/MQTT-STATUS-R04.md) · [Paket Arduino IDE](firmware/src/AyuKost_WSS_1.0.3_Arduino_IDE.zip)
 
 Dasbor 60 kamar × 900 VA, satu ESP32 per kamar. MQTT dua arah mendukung profil utama dan profil per kamar. Target mengikuti kalender WIB. Laporan perangkat dan target ditampilkan terpisah. Daya 900 VA adalah kapasitas nominal.
 
-**[Pra-produksi MQTT 1.2.4 di LAB](docs/MQTT.md#pra-produksi-di-vps-lab)** · [Hasil QA](https://github.com/multitek-indo/ayukost.multitekindo.com/actions/workflows/qa.yml)
+**[Pra-produksi MQTT 1.2.5 di LAB](docs/MQTT.md#pra-produksi-di-vps-lab)** · [Hasil QA](https://github.com/multitek-indo/ayukost.multitekindo.com/actions/workflows/qa.yml)
 
 **[Instalasi VPS produksi dan migrasi dari LAB](docs/VPS-PRODUKSI.md)** · [Catatan versi 1.2.1](docs/MANAGEMENT-V1.2.md)
 
@@ -43,7 +43,7 @@ curl -fsS --noproxy '*' http://127.0.0.1:18960/api/health
 sudo journalctl -u ayukost.service -n 30 --no-pager
 ```
 
-Hasil yang diharapkan adalah `active`, listener `127.0.0.1:18960`, dan `{"service":"ayukost","mode":"simulation","release":"mqtt-1","version":"1.2.4","monitor_only":false}`.
+Hasil yang diharapkan adalah `active`, listener `127.0.0.1:18960`, dan `{"service":"ayukost","mode":"simulation","release":"mqtt-1","version":"1.2.5","monitor_only":false}`.
 
 **Akses dari laptop**
 

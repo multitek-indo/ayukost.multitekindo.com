@@ -112,6 +112,19 @@ def manual_checks(page, url):
             route.fulfill(json=snapshot)
             return
         writes.append((request.method, request.url, request.post_data_json))
+        if request.url.endswith("/manual"):
+            if request.method == "POST":
+                body = request.post_data_json
+                device.update(manual_override=True, manual_target=body["target"], manual_sent=False,
+                              manual_revision="lease-revision", manual_remaining=300, manual_ack_at=0)
+                route.fulfill(json={"accepted":True, "room":59, "device":device["device"],
+                                    "target":body["target"], "expires":int(time.time())+300,
+                                    "revision":"lease-revision"})
+            else:
+                device.update(manual_override=False, manual_target=None, manual_sent=False,
+                              manual_revision="", manual_remaining=0, manual_ack_at=0)
+                route.fulfill(json={"cancelled":True, "room":59, "revision":"lease-revision"})
+            return
         if request.url.endswith("/bench"):
             device["reported"] = request.post_data_json["on"]
             route.fulfill(json={"room":59, "device":device["device"], "id":"a"*24,
@@ -204,6 +217,34 @@ def manual_checks(page, url):
     expect(page.locator("#benchButtons")).to_have_count(0)
     close.click()
     assert writes == [("POST", url + "/api/mqtt/59/test", {})] * 5, writes
+    device.update(kind="esp32", automatic=True, stored_automatic=True, sample=False, warning="",
+                  connected=True, online=True, presence="online",
+                  board="0123456789ab", bound_board="0123456789ab", control_revision="control-revision",
+                  manual_override=False, manual_target=None, manual_sent=False, manual_revision="",
+                  manual_remaining=0, manual_ack_at=0)
+    page.evaluate("pollDevices()")
+    cell.click()
+    expect(page.locator("#manualButtons")).to_have_count(1)
+    expect(page.locator('[data-action=manualOn]')).to_be_enabled()
+    page.once("dialog", lambda dialog: dialog.accept())
+    with page.expect_response(lambda response: response.url == url + "/api/mqtt/59/manual"
+                              and response.request.method == "POST") as accepted:
+        page.locator('[data-action=manualOn]').click()
+    expect(page.locator("#manualResult")).to_contain_text("Diterima server")
+    assert accepted.value.request.post_data_json == {
+        "target":True, "duration":300, "control_revision":"control-revision"}
+    page.evaluate("pollDevices()")
+    expect(page.locator("#manualResult")).to_contain_text("Diterima server")
+    expect(page.locator("#deviceStatus")).to_contain_text("Override manual")
+    with page.expect_response(lambda response: response.url == url + "/api/mqtt/59/manual"
+                              and response.request.method == "DELETE"):
+        page.locator('[data-action=manualCancel]').click()
+    page.evaluate("pollDevices()")
+    expect(page.locator('[data-action=manualCancel]')).to_have_count(0)
+    assert writes[-2:] == [
+        ("POST", url + "/api/mqtt/59/manual", {"target":True,"duration":300,"control_revision":"control-revision"}),
+        ("DELETE", url + "/api/mqtt/59/manual", {"revision":"lease-revision"})]
+    close.click()
     page.unroute(pattern, mqtt)
     page.set_viewport_size({"width":1440,"height":980})
     page.evaluate("pollDevices()")

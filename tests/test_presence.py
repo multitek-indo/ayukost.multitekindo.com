@@ -23,7 +23,7 @@ def channel(units, bridge=None):
 
 def rooms(n=1):
     return [dict(room=i, key=(0, 1), automatic=False, stored_automatic=False, sample=False,
-                 cmd=mqtt.topic(i, "cmd"), state=mqtt.topic(i, "state"))
+                 target=False, cmd=mqtt.topic(i, "cmd"), state=mqtt.topic(i, "state"))
             for i in range(1, n+1)]
 
 

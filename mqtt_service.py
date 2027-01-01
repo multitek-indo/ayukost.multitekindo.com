@@ -9,11 +9,11 @@ import socket
 import ssl
 import threading
 import time
-
+from dataclasses import dataclass, field, replace
 from aiomqtt.exceptions import MqttError
-from dataclasses import dataclass, field
 
 from billing import details, today
+from manual_control import active as manual_active
 from storage import cipher, db, digest
 
 logger = logging.getLogger("uvicorn.error")
@@ -439,7 +439,10 @@ class Channel:
                 d.first_reply_at = d.seen
                 await self.bridge.audit.first_reply(d.room, d.seen)
             if sent == "set":
+                manual = await self.bridge.record_manual_ack(d.room, d.reported)
                 outcome = d.warning or ("ACK ON" if d.reported else "ACK OFF")
+                if manual:
+                    outcome = f"Override manual aktor={manual.actor} lease_sampai={int(manual.expires)} · {outcome}"
                 await self.bridge.audit.append(d.room, f"{d.kind} · {outcome}")
             elif prior != d.fault:
                 await self.bridge.audit.append(d.room, d.warning or "Gangguan perangkat pulih")
@@ -467,12 +470,19 @@ class Channel:
                 d.missed_pings += 1
                 if not expected_reply(u, d):
                     d.initial_timeouts += 1
+        override = await self.bridge.override_for(u, d)
         automatic = not MONITOR_ONLY and u["automatic"] and not u["sample"] and d.kind == "esp32"
         mismatched_board = u.get("bound_board") and u["bound_board"] != d.board
-        key = control_key(u) if "control_version" in u else None
+        key = (control_key(u), override.revision if override else "") if "control_version" in u else None
+        target = override.target if override else u["target"]
+        manual_send_due = bool(override and not override.sent)
         if (automatic and d.live() and not d.fault and not mismatched_board
-                and d.reported != u["target"] and now >= d.retry):
-            if not await asyncio.to_thread(still_current, u) or not d.live() or self.units[n] != u:
+                and (d.reported != target or manual_send_due) and now >= d.retry):
+            if (not await asyncio.to_thread(still_current, u) or not d.live()
+                    or self.units[n] != u
+                    or not self.bridge.override_is_current(n, override)):
+                return
+            if MONITOR_ONLY:
                 return
             if self.bridge.audit.paused:
                 if now < d.due and not d.queued_probe:
@@ -482,7 +492,9 @@ class Channel:
                 # Reconcile against a fresh PING for this exact decision.
                 payload = d.packet(key=key)
             else:
-                payload = d.packet(u["target"])
+                payload = d.packet(target)
+                if override:
+                    self.bridge.mark_manual_sent(n, override)
         elif now >= d.due or d.queued_probe:
             payload = d.packet(key=key)
         else:
@@ -512,6 +524,8 @@ class Bridge:
         self.tls = None
         self.audit = AuditQueue()
         self.last_snapshot = 0.0
+        self.overrides = {}
+        self.override_lock = threading.RLock()
 
     def probe(self, unit):
         channel = self.channels.get(unit["key"])
@@ -540,6 +554,7 @@ class Bridge:
                             self.channels[key].units = members
                         else:
                             self.channels[key] = Channel(members, self)
+                    await self.reconcile_overrides(units)
                     self.last_snapshot = time.monotonic()
                 except Exception:
                     logger.exception("Rekonsiliasi profil MQTT gagal")
@@ -550,6 +565,17 @@ class Bridge:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             self.channels.clear()
+            with self.override_lock:
+                leases = list(self.overrides.values())
+                self.overrides.clear()
+            for override in leases:
+                try:
+                    await asyncio.wait_for(self.audit.append(
+                        override.room,
+                        f"Override manual dibatalkan saat layanan berhenti aktor={override.actor} target={'ON' if override.target else 'OFF'} lease_sampai={int(override.expires)}"),
+                        timeout=2)
+                except TimeoutError:
+                    logger.error("Audit pembatalan override manual tidak masuk antrean saat layanan berhenti")
             try:
                 await asyncio.wait_for(self.audit.queue.join(), timeout=8)
             except TimeoutError:
@@ -589,14 +615,115 @@ class Bridge:
                     ack=d.ack if d else 0, pending=d.pending.get("op") if d else None,
                     completed_probe=d.completed_probe if d else "", probe_ok=d.probe_ok if d else False,
                     connection=d.connection if online else "", board=d.board if online else "",
+                    session=d.session if online else "",
                     wifi_unsaved=bool(online and d.wifi_unsaved),
                     contact=d.contact if online else None, firmware=d.firmware if online else "",
                     timeouts=d.timeouts if d else 0, warning=warning)
 
     def public_unit(self, u):
         status = self.status(u)
+        revision = control_revision(u, status)
+        manual = self.override_view(u, status)
+        status.pop("session", None)
         public = {k: v for k, v in u.items() if k not in ("secret", "key")}
-        return {**public, **status, "control_revision": control_revision(u, status)}
+        return {**public, **status, **manual, "control_revision": revision}
+
+    def override_view(self, unit, status):
+        with self.override_lock:
+            override = self.overrides.get(unit["room"])
+        if not override:
+            return dict(manual_override=False, manual_target=None, manual_expires=0,
+                        manual_sent=False, manual_remaining=0, manual_revision="", manual_ack_at=0)
+        valid = manual_active(override, unit, status, control_key(unit), time.time(),
+                             monitor_only=MONITOR_ONLY, audit_paused=self.audit.paused)
+        return dict(manual_override=valid,
+                    manual_target=override.target if valid else None,
+                    manual_sent=override.sent if valid else False,
+                    manual_expires=int(override.expires) if valid else 0,
+                    manual_remaining=max(0, int(override.expires-time.time()+0.999)) if valid else 0,
+                    manual_revision=override.revision if valid else "",
+                    manual_ack_at=override.ack_at if valid else 0)
+
+    async def override_for(self, unit, device):
+        with self.override_lock:
+            override = self.overrides.get(unit["room"])
+        if not override:
+            return None
+        status = self.status(unit)
+        if manual_active(override, unit, status, control_key(unit), time.time(),
+                         monitor_only=MONITOR_ONLY, audit_paused=self.audit.paused):
+            return override
+        with self.override_lock:
+            removed = self.overrides.pop(unit["room"], None) if self.overrides.get(unit["room"]) is override else None
+        if removed:
+            if device:
+                device.confirmed = None
+            reason = "berakhir" if time.time() >= override.expires else "dibatalkan karena koneksi, identitas, konfigurasi, jadwal, atau pengunci berubah"
+            await self.audit.append(unit["room"], f"Override manual {reason} aktor={override.actor} target={'ON' if override.target else 'OFF'} lease_sampai={int(override.expires)}")
+        return None
+
+    async def reconcile_overrides(self, units):
+        for unit in units:
+            await self.override_for(unit, self.device(unit))
+
+    def device(self, unit):
+        channel = self.channels.get(unit["key"])
+        return channel.devices.get(unit["room"]) if channel else None
+
+    async def install_override(self, unit, status, override):
+        current = await asyncio.to_thread(snapshot)
+        current = current[unit["room"] - 1]
+        current_status = self.status(current)
+        if (control_key(current) != control_key(unit)
+                or control_revision(current, current_status) != control_revision(unit, status)
+                or not manual_active(override, current, current_status, control_key(current), time.time(),
+                                     monitor_only=MONITOR_ONLY, audit_paused=self.audit.paused)):
+            raise ValueError("Hardware control unavailable")
+        with self.override_lock:
+            current = self.overrides.get(unit["room"])
+            if current and time.time() < current.expires:
+                raise ValueError("Manual override already active")
+            self.overrides[unit["room"]] = override
+        device = self.device(unit)
+        if device:
+            device.confirmed = None
+
+    def cancel_override(self, room, revision):
+        with self.override_lock:
+            override = self.overrides.get(room)
+            if not override or not secrets.compare_digest(override.revision, revision):
+                raise ValueError("Manual override revision changed")
+            self.overrides.pop(room)
+        for channel in self.channels.values():
+            device = channel.devices.get(room)
+            if device:
+                device.confirmed = None
+        return override
+
+    def override_for_cancel(self, room, revision):
+        with self.override_lock:
+            override = self.overrides.get(room)
+            if not override or not secrets.compare_digest(override.revision, revision):
+                raise ValueError("Manual override revision changed")
+            return override
+
+    def override_is_current(self, room, expected):
+        with self.override_lock:
+            return self.overrides.get(room) is expected
+
+    def mark_manual_sent(self, room, expected):
+        with self.override_lock:
+            if self.overrides.get(room) is expected:
+                self.overrides[room] = replace(expected, sent=True)
+
+    async def record_manual_ack(self, room, reported):
+        with self.override_lock:
+            override = self.overrides.get(room)
+            if not override or reported is not override.target or time.time() >= override.expires:
+                return None
+            updated = replace(override, ack_at=int(time.time()))
+            self.overrides[room] = updated
+            return updated
 
     def overview(self, devices):
         age = int(time.monotonic() - self.last_snapshot) if self.last_snapshot else None
