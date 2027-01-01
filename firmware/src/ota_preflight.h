@@ -1,5 +1,5 @@
 #pragma once
-// Read-only OTA capability probe. Not yet wired into the production sketch.
+// Read-only OTA capability probe. Commissioned LAB targets only.
 #include <Arduino.h>
 #include <esp_ota_ops.h>
 #include <sdkconfig.h>
@@ -25,7 +25,8 @@ inline Preflight inspect() {
         ESP_PARTITION_SUBTYPE_APP_OTA_1, nullptr);
     const auto* data = esp_partition_find_first(ESP_PARTITION_TYPE_DATA,
         ESP_PARTITION_SUBTYPE_DATA_OTA, nullptr);
-    p.dual_slots = a && b && data && running && next &&
+    p.dual_slots = a && b && data && data->size >= 0x2000 && running && next &&
+        esp_ota_get_app_partition_count() == 2 &&
         running->address != next->address &&
         (running->address == a->address || running->address == b->address) &&
         (next->address == a->address || next->address == b->address);

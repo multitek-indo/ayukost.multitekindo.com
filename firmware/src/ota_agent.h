@@ -11,9 +11,9 @@
 
 namespace ayukost_ota {
 enum class StageResult { Ready, Rejected, NetworkError, FlashError, HashError, Cancelled };
-inline StageResult stageImage(const char* url, uint32_t size,
+inline StageResult stageImage(const char* url, const char* authorization, uint32_t size,
     const uint8_t expectedHash[32], const std::atomic<bool>& cancel,
-    const esp_partition_t*& staged) {
+    std::atomic<unsigned>& progress, const esp_partition_t*& staged) {
     staged = nullptr;
     if (!url || strncmp(url, "https://", 8) || !expectedHash ||
         !imageFits(inspect(), size)) return StageResult::Rejected;
@@ -26,6 +26,10 @@ inline StageResult stageImage(const char* url, uint32_t size,
     cfg.disable_auto_redirect = true;
     auto http = esp_http_client_init(&cfg);
     if (!http) return StageResult::NetworkError;
+    if (esp_http_client_set_header(http, "Authorization", authorization) != ESP_OK) {
+        esp_http_client_cleanup(http);
+        return StageResult::NetworkError;
+    }
     esp_ota_handle_t handle = 0;
     bool opened = false;
     mbedtls_sha256_context hash;
@@ -60,6 +64,7 @@ inline StageResult stageImage(const char* url, uint32_t size,
                 result = StageResult::FlashError; break;
             }
             received += n;
+            progress.store(received * 99U / size);
             vTaskDelay(1);
         }
         if (received != size || !esp_http_client_is_complete_data_received(http)) break;

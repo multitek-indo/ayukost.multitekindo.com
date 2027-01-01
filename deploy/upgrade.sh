@@ -61,11 +61,12 @@ restore() {
     health '"service":"ayukost"' || fail 'Periksa journalctl -u ayukost.service -n 50'
     echo 'Versi sebelumnya aktif. Database dan kunci dipertahankan.'
 }
-if [[ ${1:-} == --rollback || ${1:-} == --rollback-r03 || ${1:-} == --rollback-r04 || ${1:-} == --rollback-r05 ]]; then
+if [[ ${1:-} == --rollback || ${1:-} == --rollback-r03 || ${1:-} == --rollback-r04 || ${1:-} == --rollback-r05 || ${1:-} == --rollback-ota-lab ]]; then
     [[ $# == 1 && -f "$BACK/last-runtime" ]] || fail 'Tidak ada checkpoint.'
     previous=$(cat "$BACK/last-runtime")
     if [[ $1 != --rollback ]]; then
         expected_version=1.2.4
+        if [[ $1 == --rollback-ota-lab ]]; then expected_version=1.3.0-lab; fi
         if [[ $1 == --rollback-r03 ]]; then expected_version=1.2.3; fi
         if [[ $1 == --rollback-r05 ]]; then expected_version=1.2.5; fi
         [[ -f "$previous/to-release" && $(cat "$previous/to-release") == "$(realpath "$APP")" ]] &&
@@ -149,7 +150,7 @@ finish() {
     exit "$code"
 }
 trap finish EXIT
-install -m 0644 app.py bench_commands.py billing.py samples.py storage.py mqtt_service.py manual_control.py esp_simulator.py requirements.txt "$release/"
+install -m 0644 app.py bench_commands.py billing.py samples.py storage.py mqtt_service.py manual_control.py ota_api.py ota_service.py ota_jobs.py ota_repository.py ota_releases.py esp_simulator.py requirements.txt "$release/"
 install -d -m 0755 "$release/web"
 install -m 0644 web/* "$release/web/"
 python3 -m venv "$release/.venv"
@@ -185,7 +186,7 @@ if [[ $preproduction == 1 && ! -e "$GUARD" ]]; then
 fi
 systemctl daemon-reload
 start_runtime
-health '"version":"1.2.5"' || fail 'Pemeriksaan HTTP gagal.'
+health '"version":"1.3.0-lab"' || fail 'Pemeriksaan HTTP gagal.'
 if [[ $preproduction == 1 ]]; then
     health '"monitor_only":true' || fail 'Pengunci pra-produksi tidak aktif.'
 fi
@@ -193,5 +194,5 @@ curl -fsS --noproxy '*' --max-time 5 http://127.0.0.1:18960/api/health
 echo
 printf '%s\n' "$backup" > "$BACK/last-runtime.new"
 mv -T "$BACK/last-runtime.new" "$BACK/last-runtime"
-echo 'AyuKost 1.2.5 aktif. Drop-in systemd termasuk Cloudflare dipertahankan.'
+echo 'AyuKost 1.3.0-lab aktif. Drop-in systemd termasuk Cloudflare dipertahankan.'
 echo "Checkpoint runtime tersimpan di $backup"

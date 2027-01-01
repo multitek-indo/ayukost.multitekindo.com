@@ -56,6 +56,8 @@
 #endif
 #endif
 #if defined(AYUKOST_OTA_COMMISSION) || defined(AYUKOST_OTA_UNIVERSAL)
+#define AYUKOST_OTA_LAB 1
+#include "ota_build.h"
 #include "device_migration.h"
 static ayukost_ota::DeviceConfig runtimeConfig{};
 static bool configReady = false;
@@ -83,7 +85,11 @@ constexpr int RELAY_OFF = LOW;
 
 // true  = pengujian logis tanpa mengaktifkan relay.
 // false = mengaktifkan output GPIO.
+#ifdef AYUKOST_OTA_LAB
+constexpr bool BENCH_MODE = false;  // Isolated physical LAB, explicit build only.
+#else
 constexpr bool BENCH_MODE = true;
+#endif
 
 // HARDWARE starts OFF until a fresh, session-bound server decision.
 // Optional isolated dry-contact feedback. Never connect mains to the ESP32.
@@ -94,7 +100,11 @@ constexpr int CONTACT_PIN = AYUKOST_CONTACT_PIN;
 static_assert(CONTACT_PIN == -1 || CONTACT_PIN == 32 || CONTACT_PIN == 33,
               "Verify an isolated input on GPIO 32 or 33, or leave disabled");
 
+#ifdef AYUKOST_OTA_LAB
+constexpr char VERSION[] = AYUKOST_FW_VERSION;
+#else
 constexpr char VERSION[] = "1.0.3";
+#endif
 
 #ifndef AYUKOST_OTA_UNIVERSAL
 static_assert(
@@ -306,6 +316,10 @@ static bool contactOn() {
 // 8. MQTT RESPONSE
 // ==================================================
 
+#ifdef AYUKOST_OTA_LAB
+#include "ota_runtime.h"
+#endif
+
 static bool sendResponse(
     esp_mqtt_client_handle_t client,
     const char* id,
@@ -335,7 +349,12 @@ static bool sendResponse(
     if (nvsFault) response["fault"] = "NVS_RELAY";
     if (profileFault.load()) response["wifi_unsaved"] = true;
 
+#ifdef AYUKOST_OTA_LAB
+    if (!strcmp(op, "ping")) ayukost_ota::status(response);
+    char payload[896];
+#else
     char payload[384];
+#endif
 
     size_t length = serializeJson(
         response,
@@ -501,7 +520,11 @@ static void onData(esp_mqtt_event_handle_t event) {
     bool isPing = strcmp(op, "ping") == 0;
     bool isSet  = strcmp(op, "set") == 0;
 
-    if (!isPing && !isSet) {
+    bool isOta = false;
+#ifdef AYUKOST_OTA_LAB
+    isOta = !strcmp(op, "ota");
+#endif
+    if (!isPing && !isSet && !isOta) {
 
         Serial.println("[DROP] Invalid operation");
 
@@ -547,6 +570,14 @@ static void onData(esp_mqtt_event_handle_t event) {
         return;
     }
 
+#ifdef AYUKOST_OTA_LAB
+    if (isOta) {
+        ayukost_ota::receive(packet, expires);
+        return;
+    }
+    ayukost_ota::SetGuard guard;
+    if (!guard.held) return;
+#endif
     // SET: harus berisi boolean.
     if (!packet["on"].is<bool>()) {
 
@@ -689,6 +720,9 @@ static void mqttEvent(
             break;
 
         case MQTT_EVENT_DISCONNECTED:
+#ifdef AYUKOST_OTA_LAB
+            ++ayukost_ota::generation;
+#endif
             subscribeDeadline.store(0);
             sessionId[0] = 0;
 
@@ -757,7 +791,11 @@ static esp_mqtt_client_handle_t startMqtt() {
 
     cfg.outbox.limit = 4096;
 
+#ifdef AYUKOST_OTA_LAB
+    cfg.task.stack_size = 8192;
+#else
     cfg.task.stack_size = 6144;
+#endif
 
     auto client = esp_mqtt_client_init(&cfg);
 
@@ -1184,8 +1222,11 @@ void setup() {
     Serial.begin(115200);
 
 #if defined(AYUKOST_OTA_COMMISSION) || defined(AYUKOST_OTA_UNIVERSAL)
+    ayukost_ota::armBootGuard();
+    Serial.println(OTA_IMAGE_MARKER);
     configReady = loadRuntimeConfig();
     if (!configReady) {
+        ayukost_ota::failBoot();
         Serial.println("[CONFIG] Invalid or unavailable device configuration; network disabled");
         return;
     }
@@ -1193,6 +1234,14 @@ void setup() {
     configureIdentity();
 
     if (!BENCH_MODE) openStorage();
+#ifdef AYUKOST_OTA_LAB
+    if (!storageReady || !ayukost_ota::begin()) {
+        configReady = false;
+        ayukost_ota::failBoot();
+        Serial.println("[OTA] LAB preflight failed, output remains OFF");
+        return;
+    }
+#endif
 
     Serial.println();
     Serial.println("==============================");
@@ -1239,6 +1288,7 @@ void setup() {
 
 void loop() {
 #if defined(AYUKOST_OTA_COMMISSION) || defined(AYUKOST_OTA_UNIVERSAL)
+    ayukost_ota::checkBoot();
     if (!configReady) { vTaskDelay(pdMS_TO_TICKS(1000)); return; }
 #endif
 

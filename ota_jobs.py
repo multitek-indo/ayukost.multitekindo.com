@@ -10,6 +10,7 @@ class State(str, Enum):
     VERIFYING = "verifying"
     SUCCEEDED = "succeeded"
     FAILED = "failed"
+    CANCELLING = "cancelling"
     CANCELLED = "cancelled"
     ROLLED_BACK = "rolled_back"
     UNKNOWN = "unknown"
@@ -17,9 +18,10 @@ class State(str, Enum):
 # UNKNOWN requires operator reconciliation, never automatic redispatch.
 TRANSITIONS = {
     State.QUEUED: {State.PRECHECK, State.CANCELLED, State.FAILED},
-    State.PRECHECK: {State.DOWNLOADING, State.FAILED, State.CANCELLED, State.UNKNOWN},
-    State.DOWNLOADING: {State.READY, State.FAILED, State.CANCELLED, State.UNKNOWN},
-    State.READY: {State.ACTIVATING, State.CANCELLED, State.FAILED, State.UNKNOWN},
+    State.PRECHECK: {State.DOWNLOADING, State.FAILED, State.CANCELLING, State.UNKNOWN},
+    State.DOWNLOADING: {State.READY, State.FAILED, State.CANCELLING, State.UNKNOWN},
+    State.READY: {State.ACTIVATING, State.CANCELLING, State.FAILED, State.UNKNOWN},
+    State.CANCELLING: {State.CANCELLED, State.UNKNOWN, State.FAILED},
     State.ACTIVATING: {State.VERIFYING, State.UNKNOWN, State.ROLLED_BACK},
     State.VERIFYING: {State.SUCCEEDED, State.ROLLED_BACK, State.UNKNOWN},
 }

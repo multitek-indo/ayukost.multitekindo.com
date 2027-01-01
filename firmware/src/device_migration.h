@@ -32,9 +32,6 @@ inline bool migrateLocalConfig(uint32_t room, const char* uri,
             strcmp(current.password, expected.password) == 0 &&
             strcmp(current.ap_password, expected.ap_password) == 0;
     }
-    if (result == ConfigResult::Invalid) return false;
-    // A missing namespace can be reported as StorageError by Preferences.
-    // provisionDeviceConfig refuses to overwrite any existing record.
-    return provisionDeviceConfig(expected);
+    return result == ConfigResult::Missing && provisionDeviceConfig(expected);
 }
 } // namespace ayukost_ota

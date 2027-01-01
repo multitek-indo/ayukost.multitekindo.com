@@ -27,6 +27,9 @@ import samples
 import bench_commands
 import mqtt_service
 import manual_control
+import ota_api
+import ota_service
+from ota_releases import MAX_IMAGE
 from mqtt_service import Bridge, read_config
 from storage import migrate
 from billing import details, today
@@ -36,7 +39,7 @@ COOKIE = "ayukost_session"
 LIFETIME = 8 * 3600
 SECURE = os.getenv("AYUKOST_HTTPS") == "1"
 HOSTS = {h.strip().lower() for h in os.getenv("AYUKOST_HOSTS", "127.0.0.1,localhost").split(",") if h.strip()}
-VERSION = "1.2.5"
+VERSION = "1.3.0-lab"
 WEB = Path(__file__).parent / "web"
 logger = logging.getLogger("uvicorn.error")
 
@@ -88,11 +91,16 @@ async def lifespan(app):
     app.state.large_request = asyncio.Lock()
     app.state.bench_lock = asyncio.Lock()
     app.state.bridge = Bridge()
+    app.state.bridge.ota = ota_service.configured(app.state.bridge, SECURE)
+    ota = asyncio.create_task(app.state.bridge.ota.run()) if app.state.bridge.ota else None
     mqtt = asyncio.create_task(app.state.bridge.run())
     task = asyncio.create_task(tick())
     try:
         yield
     finally:
+        if ota:
+            ota.cancel()
+            await asyncio.gather(ota, return_exceptions=True)
         mqtt.cancel()
         await asyncio.gather(mqtt, return_exceptions=True)
         task.cancel()
@@ -112,6 +120,7 @@ async def security(req: Request, call_next):
     host = req.headers.get("host", "").lower()
     if host.split(":")[0] not in HOSTS:
         return error(400, "Host tidak diizinkan.")
+    ota_upload = req.method == "PUT" and req.url.path == "/api/ota/releases"
     if req.method not in ("GET", "HEAD"):
         origin = req.headers.get("origin")
         if (req.headers.get("x-ayukost") != "1" or
@@ -119,14 +128,15 @@ async def security(req: Request, call_next):
             return error(403, "Permintaan tidak diizinkan.")
         size = req.headers.get("content-length", "")
         ktp_upload = req.method == "PUT" and re.fullmatch(r"/api/management/occupants/[0-9]+/ktp", req.url.path)
-        limit = 2800000 if ktp_upload else 8192
+        limit = MAX_IMAGE if ota_upload else 2800000 if ktp_upload else 8192
         if not size.isdecimal() or len(size) > len(str(limit)) or int(size) > limit:
             return error(413, "Permintaan terlalu besar.")
-        if req.headers.get("content-type", "").split(";")[0] != "application/json":
+        content_type = "application/octet-stream" if ota_upload else "application/json"
+        if req.headers.get("content-type", "").split(";")[0] != content_type:
             return error(415, "Format permintaan tidak sesuai.")
     # The service is limited to 256 MiB. Admit just one large decode/export
     # before parsing the request body, without blocking billing or device polls.
-    if (re.fullmatch(r"/api/management/occupants/[0-9]+/ktp/?", req.url.path)
+    if (ota_upload or re.fullmatch(r"/api/management/occupants/[0-9]+/ktp/?", req.url.path)
             or req.url.path.startswith("/api/management/cashflow/export.")):
         if req.app.state.large_request.locked():
             return error(503, "Foto atau laporan sedang diproses. Coba lagi sebentar.")
@@ -1188,4 +1198,5 @@ def cashflow_pdf(req: Request, start: date | None = None, end: date | None = Non
                     headers={"Content-Disposition":f'attachment; filename="cashflow-{start}-{end}.pdf"'})
 
 
+app.include_router(ota_api.build_ota_router(authorized))
 app.mount("/", StaticFiles(directory=WEB, html=True))

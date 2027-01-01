@@ -242,6 +242,8 @@ if __name__ == "__main__":
             print("Testing WSS /mqtt" if wss else "Testing MQTT over TLS", flush=True)
             with patch.object(mqtt_service, "MQTT_WSS_PORT", port if wss else 443):
                 asyncio.run(exercise(port, secret, admin, controller))
+                from ota_wire import exercise_ota
+                asyncio.run(exercise_ota(port, secret, wss))
         finally:
             subprocess.run(["docker", "stop", "-t", "2", name], check=False)
             proc.wait(timeout=10)

@@ -1,55 +1,165 @@
-"""Opt-in OTA API foundation. Not mounted in production.
-Mutations intentionally unavailable until authorization, dispatch and device
-correlation are integrated. The injected dependency must enforce super admin.
-"""
-from pathlib import Path
-from fastapi import APIRouter, Depends, HTTPException
-from ota_releases import validate_manifest
+"""Super Admin endpoints and a separate, short-lived, job-scoped device download."""
+import asyncio
+import base64
+import logging
 import re
+import sqlite3
+import tempfile
+from contextlib import contextmanager
+from typing import Literal
 
-def build_ota_router(repository, release_root, trusted_pem, require_super_admin):
-    if not callable(require_super_admin):
-        raise ValueError("super admin dependency required")
-    root = Path(release_root)
-    router = APIRouter(prefix="/api/ota",
-                       dependencies=[Depends(require_super_admin)])
+from cryptography.exceptions import InvalidSignature
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import PlainTextResponse, StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field
+from starlette.background import BackgroundTask
+
+import mqtt_service
+from ota_releases import catalog, open_release, publish_release, validate_manifest
+from ota_repository import public
+from ota_service import metadata_hash
+
+logger = logging.getLogger("uvicorn.error")
+
+
+class Download(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    room: int = Field(ge=1, le=60)
+    release_id: str = Field(max_length=32)
+    revision: str = Field(pattern="^[0-9a-f]{64}$")
+
+
+class Approval(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    revision: int = Field(ge=0)
+    confirm_room: int = Field(ge=1, le=60)
+
+
+@contextmanager
+def checked():
+    try:
+        yield
+    except (OSError, ValueError, InvalidSignature, sqlite3.Error):
+        raise HTTPException(409, "Periksa tanda tangan, berkas, status perangkat dan batas peluncuran.") from None
+
+
+def service(req):
+    ota = req.app.state.bridge.ota
+    if not ota:
+        raise HTTPException(404, "OTA LAB tidak aktif.")
+    return ota
+
+
+def build_ota_router(authorize):
+    router = APIRouter(prefix="/api/ota")
+
+    def admin(req: Request):
+        with authorize(req, admin=True) as (_, user):
+            return user["name"]
+
+    @router.get("")
+    def overview(req: Request, actor=Depends(admin)):
+        ota = req.app.state.bridge.ota
+        if not ota:
+            return {"enabled": False}
+        with checked():
+            return dict(enabled=True, activation=ota.activation,
+                        devices=[ota.readiness(u) for u in mqtt_service.snapshot()],
+                        releases=[dict(m, rollout=ota.repo.policy(m["release_id"]))
+                                  for m in catalog(ota.releases, ota.pem)],
+                        jobs=[public(r) for r in ota.repo.jobs()])
 
     @router.get("/releases")
-    def releases():
-        result = []
-        if not root.exists():
-            return result
-        for path in sorted(root.iterdir()):
-            if path.is_symlink() or not path.is_dir():
-                continue
-            if not re.fullmatch(r"ayukost-[0-9]+\.[0-9]+\.[0-9]+", path.name):
-                continue
-            try:
-                with (path / "manifest.json").open("rb") as f:
-                    raw = f.read(4097)
-                with (path / "manifest.sig").open("rb") as f:
-                    sig = f.read(73)
-                manifest = validate_manifest(raw, sig, trusted_pem)
-                image = path / "firmware.bin"
-                if manifest["release_id"] != path.name or image.is_symlink() or not image.is_file():
-                    continue
-                if image.stat().st_size != manifest["size"]:
-                    continue
-                result.append(manifest)
-            except Exception:
-                # Fail closed; operational logging is required before mounting.
-                continue
-        return result
+    def releases(req: Request, actor=Depends(admin)):
+        ota = service(req)
+        with checked():
+            return list(catalog(ota.releases, ota.pem))
 
-    @router.get("/jobs/{job_id}")
-    def get_job(job_id: str):
-        if not re.fullmatch("[0-9a-f]{32}", job_id):
-            raise HTTPException(status_code=404, detail="Job not found")
-        job = repository.get(job_id)
-        if job is None:
-            raise HTTPException(status_code=404, detail="Job not found")
-        return job
+    @router.put("/releases")
+    async def publish(req: Request, actor=Depends(admin)):
+        ota = service(req)
+        with checked(), tempfile.TemporaryFile(dir=ota.releases) as f:
+            meta = req.headers.get("x-ota-manifest", "")
+            signature = req.headers.get("x-ota-signature", "")
+            if len(meta) > 684 or len(signature) > 96:
+                raise ValueError()
+            raw = base64.b64decode(meta, validate=True)
+            sig = base64.b64decode(signature, validate=True)
+            m = validate_manifest(raw, sig, ota.pem)
+            if int(req.headers["content-length"]) != m["size"]:
+                raise ValueError()
+            size = 0
+            async for chunk in req.stream():
+                size += len(chunk)
+                if size > m["size"]:
+                    raise ValueError()
+                await asyncio.to_thread(f.write, chunk)
+            if size != m["size"] or actor != await asyncio.to_thread(admin, req):
+                raise ValueError()
+            f.seek(0)
+            result = await asyncio.to_thread(publish_release, ota.releases, f, raw, sig, ota.pem)
+            logger.info("Rilis OTA LAB %s aktor=%s", m["release_id"], actor)
+            return result
+
+    @router.post("/jobs")
+    def create(req: Request, data: Download, actor=Depends(admin)):
+        with checked():
+            return service(req).start(data.room, data.release_id, data.revision, actor)
+
+    @router.get("/jobs/{job}")
+    def history(req: Request, job: str, actor=Depends(admin)):
+        repo = service(req).repo
+        row = repo.get(job)
+        if not row:
+            raise HTTPException(404, "Job tidak ditemukan.")
+        return dict(**public(row), events=repo.history(job))
+
+    @router.post("/jobs/{job}/{action}")
+    def change(req: Request, job: str, action: Literal["activate", "cancel", "reconcile"],
+               data: Approval, actor=Depends(admin)):
+        ota = service(req)
+        with checked():
+            row = ota.repo.get(job)
+            if not row or row["room"] != data.confirm_room:
+                raise ValueError()
+            return ota.action(job, data.revision, action, actor)
+
+    @router.get("/permit/{job}")
+    def permit(req: Request, job: str):
+        ota = service(req)
+        match = re.fullmatch("Bearer ([a-f0-9]{48})", req.headers.get("authorization", ""))
+        if not match or mqtt_service.MONITOR_ONLY:
+            raise HTTPException(403, "Akses ditolak.")
+        with checked(), ota.lock:
+            row = ota.repo.get(job)
+            if not row or row["state"] != "activating":
+                raise ValueError()
+            ota._validate(mqtt_service.snapshot()[row["room"] - 1], row, activate=True)
+            row = ota.repo.activation_permit(job, match[1])
+            fields = ("id", "release_id", "board", "session", "sequence", "command_rev")
+            return PlainTextResponse("|".join(str(row[k]) for k in fields))
+
+    @router.get("/image/{job}")
+    def image(req: Request, job: str):
+        ota = service(req)
+        match = re.fullmatch("Bearer ([a-f0-9]{48})", req.headers.get("authorization", ""))
+        if not match or mqtt_service.MONITOR_ONLY:
+            raise HTTPException(403, "Akses ditolak.")
+        with checked():
+            row = ota.repo.image_job(job, match[1])
+            u = mqtt_service.snapshot()[row["room"] - 1]
+            ota._validate(u, row)
+            m, _, file = open_release(ota.releases, row["release_id"], ota.pem)
+            try:
+                if metadata_hash(m) != row["manifest_hash"]:
+                    raise ValueError()
+                ota.repo.image_job(job, match[1], claim=True)
+                return StreamingResponse(iter(lambda: file.read(65536), b""),
+                                         headers={"Content-Length": str(m["size"])},
+                                         media_type="application/octet-stream",
+                                         background=BackgroundTask(file.close))
+            except BaseException:
+                file.close()
+                raise
 
     return router
-# Listing validates signed metadata and file size, not the current binary hash.
-# No upload, activation, cancellation or binary distribution endpoints yet.

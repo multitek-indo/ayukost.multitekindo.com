@@ -1,8 +1,9 @@
 #pragma once
-// Foundation only: not integrated with the existing controller.
+// Schema 1 is shared by the USB and universal LAB builds.
 // Provisioning must occur locally with trusted per-device credentials.
 #include <Arduino.h>
 #include <Preferences.h>
+#include <nvs.h>
 #include <esp_rom_crc.h>
 #include <stddef.h>
 #include <string.h>
@@ -27,6 +28,7 @@ struct DeviceConfig {
             strncmp(uri, "wss://", 6) == 0 && strlen(uri) > 6 &&
             username[0] && !username[sizeof(username)-1] &&
             password[0] && !password[sizeof(password)-1] &&
+            strcmp(password, "GANTI_PASSWORD_MQTT") != 0 &&
             !ap_password[sizeof(ap_password)-1] &&
             strlen(ap_password) >= 8 &&
             strcmp(ap_password, "GANTI_PASSWORD_AP") != 0;
@@ -38,14 +40,17 @@ enum class ConfigResult { Ok, Missing, Invalid, StorageError };
 
 inline ConfigResult readDeviceConfig(DeviceConfig& out) {
     out = {};
-    Preferences nvs;
-    if (!nvs.begin("ayu_device", true)) return ConfigResult::StorageError;
-    if (!nvs.isKey("config")) { nvs.end(); return ConfigResult::Missing; }
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("ayu_device", NVS_READONLY, &h);
+    if (err == ESP_ERR_NVS_NOT_FOUND) return ConfigResult::Missing;
+    if (err != ESP_OK) return ConfigResult::StorageError;
     DeviceConfig candidate{};
-    const bool ok = nvs.getBytesLength("config") == sizeof(candidate) &&
-        nvs.getBytes("config", &candidate, sizeof(candidate)) == sizeof(candidate);
-    nvs.end();
-    if (!ok || !candidate.valid()) return ConfigResult::Invalid;
+    size_t size = sizeof(candidate);
+    err = nvs_get_blob(h, "config", &candidate, &size);
+    nvs_close(h);
+    if (err == ESP_ERR_NVS_NOT_FOUND) return ConfigResult::Missing;
+    if (err != ESP_OK) return ConfigResult::StorageError;
+    if (size != sizeof(candidate) || !candidate.valid()) return ConfigResult::Invalid;
     out = candidate;
     return ConfigResult::Ok;
 }

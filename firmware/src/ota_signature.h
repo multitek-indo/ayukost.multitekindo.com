@@ -25,7 +25,8 @@ inline bool verifyManifestSignature(
     bool valid = false;
     if (mbedtls_pk_parse_public_key(&key, trustedPem, trustedPemSize) == 0 &&
         mbedtls_pk_can_do(&key, MBEDTLS_PK_ECDSA) &&
-        mbedtls_pk_get_bitlen(&key) == 256) {
+        mbedtls_pk_get_bitlen(&key) == 256 &&
+        mbedtls_ecp_keypair_get_group_id(mbedtls_pk_ec(key)) == MBEDTLS_ECP_DP_SECP256R1) {
         valid = mbedtls_pk_verify(&key, MBEDTLS_MD_SHA256,
             digest, sizeof(digest), signature, signatureSize) == 0;
     }
