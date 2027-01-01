@@ -52,6 +52,8 @@ def run_transport(wss):
             # Route only this test process to the ephemeral loopback listener.
             with patch.dict(os.environ, SSL_CERT_FILE=str(cert)), patch.object(mqtt_service, "MQTT_WSS_PORT", ws_port):
                 asyncio.run(exercise(port, password, admin))
+                from ota_wire import exercise_ota
+                asyncio.run(exercise_ota(port, password, wss))
         finally:
             proc.terminate()
             proc.wait(timeout=10)

@@ -214,6 +214,8 @@ class Device:
     contact: bool | None = None
     fault: str = ""
     firmware: str = ""
+    ota: dict = field(default_factory=dict)
+    ota_seen: float = 0
     wifi_unsaved: bool = False
     ping_key: tuple | None = None
     confirmed: tuple | None = None
@@ -227,6 +229,8 @@ class Device:
         self.finish_probe(False)
         self.pending = {}
         self.last_rx = 0
+        self.ota = {}
+        self.ota_seen = 0
         self.confirmed = None
         self.connection = secrets.token_hex(12)
 
@@ -292,6 +296,10 @@ class Device:
         if (self.session, self.board, self.kind) != (session, board, msg["kind"]):
             self.connection = secrets.token_hex(12)
             self.ack = 0
+        # Only a fresh, non-retained reply to this channel's own PING can report OTA.
+        if p["op"] == "ping":
+            self.ota = msg["ota"] if msg["kind"] == "esp32" and isinstance(msg.get("ota"), dict) else {}
+            self.ota_seen = time.time()
         self.session, self.board = session, board
         self.contact, self.fault, self.firmware = contact, fault, fw
         self.wifi_unsaved = msg.get("wifi_unsaved", False)
@@ -497,6 +505,21 @@ class Channel:
                     self.bridge.mark_manual_sent(n, override)
         elif now >= d.due or d.queued_probe:
             payload = d.packet(key=key)
+        elif self.bridge.ota and n in self.bridge.ota.active:
+            # OTA never consumes the SET/PING acknowledgement slot. Poll state
+            # through the existing PING path. Never reissue a lost command.
+            payload = self.bridge.ota.take(u, d)
+            if payload is None:
+                if now - d.last_rx < 3:
+                    return
+                payload = d.packet(key=key)
+            else:
+                d.due = now + 1
+                try:
+                    await client.publish(u["cmd"], payload, qos=1, retain=False)
+                except (TimeoutError, MqttError):
+                    logger.warning("Publikasi OTA kamar %02d belum pasti", n)
+                return
         else:
             return
         pending = d.pending
@@ -525,6 +548,7 @@ class Bridge:
         self.audit = AuditQueue()
         self.last_snapshot = 0.0
         self.overrides = {}
+        self.ota = None
         self.override_lock = threading.RLock()
 
     def probe(self, unit):
@@ -680,6 +704,8 @@ class Bridge:
                                      monitor_only=MONITOR_ONLY, audit_paused=self.audit.paused)):
             raise ValueError("Hardware control unavailable")
         with self.override_lock:
+            if self.ota and unit["room"] in self.ota.blocked:
+                raise ValueError("Activation in progress")
             current = self.overrides.get(unit["room"])
             if current and time.time() < current.expires:
                 raise ValueError("Manual override already active")

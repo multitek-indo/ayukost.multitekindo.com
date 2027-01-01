@@ -48,7 +48,7 @@ cleanup() {
     fi
 }
 trap cleanup EXIT
-install -m 0644 app.py bench_commands.py billing.py storage.py samples.py mqtt_service.py manual_control.py esp_simulator.py requirements.txt "$APP/"
+install -m 0644 app.py bench_commands.py billing.py storage.py samples.py mqtt_service.py manual_control.py ota_api.py ota_service.py ota_jobs.py ota_repository.py ota_releases.py esp_simulator.py requirements.txt "$APP/"
 install -d -m 0755 "$APP/web"
 install -m 0644 web/* "$APP/web/"
 python3 -m venv "$APP/.venv"

@@ -62,14 +62,16 @@ with tempfile.TemporaryDirectory() as folder:
                    input=b"[Service]\nEnvironment=AYUKOST_HOSTS=127.0.0.1,ayukost.example\nEnvironment=AYUKOST_HTTPS=1\n",
                    stdout=subprocess.DEVNULL,check=True)
     perform("deploy/upgrade.sh")
-    assert "mqtt-1" in health() and '"version":"1.2.5"' in health()
+    assert "mqtt-1" in health() and '"version":"1.3.0-lab"' in health()
     assert Path("/opt/ayukost/manual_control.py").is_file()
+    assert Path("/opt/ayukost/ota_api.py").is_file()
+    assert not Path("/var/lib/ayukost/ota-lab").exists()
     assert '"monitor_only":true' in health()
     print("PASS preproduction monitor-only guard")
     pid = run("systemctl", "show", "ayukost.service", "--property=MainPID", "--value")
     run("sudo", "bash", "deploy/upgrade.sh", "--check")
     sql("UPDATE devices SET automatic=1 WHERE room=15")
-    for option in ("--check", "--rollback-r05"):
+    for option in ("--check", "--rollback-ota-lab"):
         result = subprocess.run(["sudo", "bash", "deploy/upgrade.sh", option], capture_output=True, text=True)
         assert result.returncode != 0 and "Ada kamar otomatis" in result.stderr
     assert pid == run("systemctl", "show", "ayukost.service", "--property=MainPID", "--value")
@@ -95,7 +97,7 @@ with tempfile.TemporaryDirectory() as folder:
                 dest+"/ayukost.sqlite3")
     assert check == "('QA', 4)"
     print("PASS offline preparation of real backup from upgraded service")
-    run("sudo","bash","deploy/upgrade.sh","--rollback-r05")
+    run("sudo","bash","deploy/upgrade.sh","--rollback-ota-lab")
     assert not Path(drop, "90-ayukost-monitor-only.conf").exists()
     assert "mqtt-1" not in health() and "simulation" in health()
     assert sql("SELECT count(*) FROM users") == "[(2,)]"
@@ -123,10 +125,10 @@ with tempfile.TemporaryDirectory() as folder:
         assert result.returncode != 0 and b"Checkpoint tidak cocok" in result.stderr
         assert '"version":"1.2.3"' in health()
         perform("deploy/upgrade.sh", needs_reset=False)
-        assert '"version":"1.2.5"' in health() and '"monitor_only":true' in health()
+        assert '"version":"1.3.0-lab"' in health() and '"monitor_only":true' in health()
         assert sql("SELECT count(*) FROM devices WHERE first_reply_at=0") == "[(60,)]"
         sql("UPDATE devices SET first_reply_at=1700000000 WHERE room=15")
-        rollback = run("sudo","bash","deploy/upgrade.sh","--rollback-r05")
+        rollback = run("sudo","bash","deploy/upgrade.sh","--rollback-ota-lab")
         assert rollback.count("Satu percobaan ulang") == 1, rollback
         assert run("systemctl","show","ayukost.service","--property=StartLimitBurst","--value") == "1"
         print("PASS rate-limited rollback recovered once and kept the test unit limit")
@@ -134,7 +136,7 @@ with tempfile.TemporaryDirectory() as folder:
         assert sql("SELECT first_reply_at FROM devices WHERE room=15") == "[(1700000000,)]"
         assert sql("SELECT tenant,paid,grace FROM rooms WHERE id=41") == "[('QA', 4, 3)]"
         assert key == run("sudo","sha256sum","/var/lib/ayukost/broker.key")
-        print("PASS 1.2.3 -> 1.2.5 -> 1.2.3, Pantau guard, key, first contact and room preserved")
+        print("PASS 1.2.3 -> 1.3.0-lab -> 1.2.3, Pantau guard, key, first contact and room preserved")
     else:
         print("SKIP 1.2.3 history unavailable")
     run("sudo","systemctl","disable","--now","ayukost.service")

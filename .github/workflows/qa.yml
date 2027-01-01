@@ -22,6 +22,7 @@ jobs:
       - run: |
           bash -n deploy/install.sh
           node --check web/devices.js
+          node --check web/ota.js
           node --check web/icons.js
           bash -n deploy/upgrade.sh
           node --check web/dashboard.js
@@ -140,6 +141,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - uses: arduino/setup-arduino-cli@v2
       - name: Verify the shipped Arduino IDE sketch
         run: |
@@ -153,3 +157,7 @@ jobs:
           arduino-cli lib install WiFiManager@2.0.17 ArduinoJson@7.3.1
       - name: Compile Arduino WSS for classic ESP32
         run: arduino-cli compile --fqbn esp32:esp32:esp32 "$RUNNER_TEMP/arduino/AyuKost_WSS"
+      - name: Compile commissioning and universal LAB sketches and check signed application
+        run: |
+          python3 -m pip install cryptography==50.0.0
+          python3 tests/ota_build.py

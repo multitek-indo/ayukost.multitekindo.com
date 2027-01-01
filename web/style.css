@@ -471,3 +471,13 @@ aside .brand{overflow-wrap:anywhere;min-width:0}
   background:var(--soft);color:var(--color)}
 .routeSteps b{color:var(--color);font-size:12px;text-align:right}
 @media(max-width:380px){.routeSteps li{font-size:12px;gap:6px}.routeSteps b{font-size:11px}}
+
+.otaPanels{display:grid;gap:var(--gap);grid-template-columns:minmax(0,1fr)}
+.otaPanels p{margin:.55rem 0;color:var(--sub)}
+.otaPanels .actions{margin:0;flex-wrap:wrap}
+.otaPanels details,.otaJob{border-top:1px solid var(--line);padding:15px 0;margin-top:10px}
+.otaPanels summary{cursor:pointer;font-weight:600}
+.otaPanels code{display:block;overflow-wrap:anywhere}
+.otaJob{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.otaJob progress{accent-color:var(--link)}
+.otaPanels .tableWrap{max-height:48vh;margin-top:12px}
