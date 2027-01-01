@@ -8,11 +8,14 @@ dest=$1
 [[ "$dest" == /* && ! -e "$dest" && ! -L "$dest" ]]
 [[ -f "$key" && ! -L "$key" && -f "$pub" && ! -L "$pub" ]]
 [[ $(stat -c '%a' "$key") == 600 ]]
-cmp -s <(openssl pkey -in "$key" -pubout -outform DER) <(openssl pkey -pubin -in "$pub" -outform DER)
+expected=$(openssl pkey -pubin -in "$pub" -outform DER | sha256sum)
+actual=$(openssl pkey -in "$key" -pubout -outform DER | sha256sum)
+[[ "$actual" == "$expected" ]]
 tmp=$(mktemp -- "$(dirname "$dest")/.signer-backup.XXXXXXXX")
 trap 'rm -f -- "$tmp"' EXIT
 openssl pkcs8 -topk8 -in "$key" -out "$tmp" -v2 aes-256-cbc -iter 600000
 # Verify encrypted backup by prompting for its password again.
-cmp -s <(openssl pkey -in "$tmp" -pubout -outform DER) <(openssl pkey -pubin -in "$pub" -outform DER)
+actual=$(openssl pkey -in "$tmp" -pubout -outform DER | sha256sum)
+[[ "$actual" == "$expected" ]]
 ln -- "$tmp" "$dest"
 echo 'Encrypted backup created and public key verified. Move to secure offline storage.'
