@@ -38,9 +38,15 @@ class SignerSocketTests(unittest.TestCase):
             pem = provision(root)
             image = bytearray(512)
             image[0:2] = bytes([0xe9, 1])
+            image[24:28] = (0x3f400020).to_bytes(4, 'little')
+            image[28:32] = (464).to_bytes(4, 'little')
             image[32:36] = bytes.fromhex("3254cdab")
             marker = b"AYUKOST-OTA-LAB-1/1.0.4/-1/universal\x00"
             image[128:128+len(marker)] = marker
+            checksum = 0xef
+            for byte in image[32:496]:
+                checksum ^= byte
+            image[511] = checksum
             meta = dict(size=len(image), version="1.0.4", minimum_version="1.0.3", contact_pin=-1)
             result = self.exchange(root, meta, image)
             manifest = validate_manifest(base64.b64decode(result["manifest"]),
