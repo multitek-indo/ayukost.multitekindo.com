@@ -2,7 +2,6 @@
 import asyncio
 import base64
 import logging
-import os
 import re
 import sqlite3
 import tempfile
@@ -54,14 +53,15 @@ def service(req):
 
 
 def release_store(req):
-    """Opt-in storage only; never creates a coordinator or publishes MQTT."""
+    """Storage enabled by provisioned trust key only; never creates a coordinator or publishes MQTT."""
     ota = req.app.state.bridge.ota
     if ota:
         return ota
-    if os.getenv("AYUKOST_FIRMWARE_REPOSITORY") != "1":
+    root = storage.ROOT / "firmware-repository"
+    if not (root / "public.pem").is_file():
         return None
     with checked():
-        root = private_root(storage.ROOT / "firmware-repository")
+        root = private_root(root)
         pem = (root / "public.pem").read_bytes()
         public_key(pem)
         return SimpleNamespace(releases=private_root(root / "releases"), pem=pem)
