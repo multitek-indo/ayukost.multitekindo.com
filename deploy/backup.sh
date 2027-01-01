@@ -52,7 +52,7 @@ def copy_regular(src, dst, limit):
     with dst.open("rb") as f:
         digest = hashlib.file_digest(f, "sha256").hexdigest()
     with (out / "SHA256SUMS").open("a") as checksums:
-        checksums.write(f"{digest}  {dst.relative_to(out)}\\n")
+        checksums.write(f"{digest}  {dst.relative_to(out)}\n")
 
 if source.exists():
     if source.is_symlink() or not source.is_dir():
@@ -67,7 +67,7 @@ if source.exists():
             raise ValueError("Invalid releases directory")
         (dest / "releases").mkdir(mode=0o700)
         for entry in sorted(releases.iterdir()):
-            if not re.fullmatch(r"ayukost-[0-9]+\\.[0-9]+\\.[0-9]+", entry.name):
+            if not re.fullmatch(r"ayukost-[0-9]+\.[0-9]+\.[0-9]+", entry.name):
                 continue
             if entry.is_symlink() or not entry.is_dir():
                 raise ValueError("Invalid release directory")
