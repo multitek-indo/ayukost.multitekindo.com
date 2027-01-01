@@ -43,7 +43,9 @@ def configured(bridge, https):
             raise ValueError("Exactly one pilot board required")
         root = private_root(storage.ROOT / ("firmware-repository" if pilot else "ota-lab"))
         pem = (root / "public.pem").read_bytes()
-        return Coordinator(bridge, root, pem, boards, broker, not pilot and os.getenv("AYUKOST_OTA_LAB_ACTIVATION") == "1")
+        coordinator = Coordinator(bridge, root, pem, boards, broker, not pilot and os.getenv("AYUKOST_OTA_LAB_ACTIVATION") == "1")
+        coordinator.production_pilot = pilot
+        return coordinator
     except (KeyError, OSError, ValueError, UnsupportedAlgorithm, sqlite3.Error):
         logger.error("Konfigurasi OTA LAB ditolak. OTA dinonaktifkan.")
         return None
@@ -63,6 +65,7 @@ class Coordinator:
         public_key(pem)
         self.bridge, self.pem, self.boards, self.broker = bridge, pem, boards, broker
         self.activation = allow_activation
+        self.production_pilot = False
         self.releases = private_root(root / "releases")
         self.repo = JobRepository(root / "jobs.sqlite3")
         self.repo.initialize()
@@ -141,6 +144,8 @@ class Coordinator:
         return m, sig
 
     def start(self, room, release, revision, actor):
+        if self.production_pilot:
+            raise ValueError("Pilot download locked pending hardware qualification.")
         m, _ = self._verified(release)
         with self.lock:
             u = mqtt.snapshot()[room - 1]
