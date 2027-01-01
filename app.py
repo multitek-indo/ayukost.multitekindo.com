@@ -120,7 +120,9 @@ async def security(req: Request, call_next):
     host = req.headers.get("host", "").lower()
     if host.split(":")[0] not in HOSTS:
         return error(400, "Host tidak diizinkan.")
-    ota_upload = req.method == "PUT" and req.url.path == "/api/ota/releases"
+    ota_upload = req.method == "PUT" and req.url.path in (
+        "/api/ota/releases", "/api/ota/releases/automatic"
+    )
     if req.method not in ("GET", "HEAD"):
         origin = req.headers.get("origin")
         if (req.headers.get("x-ayukost") != "1" or
