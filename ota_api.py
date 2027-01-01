@@ -6,6 +6,7 @@ import json
 import socket
 import struct
 import io
+import stat
 import re
 import sqlite3
 import tempfile
@@ -27,6 +28,15 @@ from ota_repository import public
 from ota_service import metadata_hash
 
 logger = logging.getLogger("uvicorn.error")
+
+def signer_available():
+    try:
+        return stat.S_ISSOCK(__import__('os').stat('/run/ayukost-signer.sock').st_mode)
+    except OSError:
+        return False
+
+# Bound concurrent memory and signer requests per web process.
+automatic_upload_lock = asyncio.Lock()
 
 
 class Download(BaseModel):
@@ -99,6 +109,7 @@ def build_ota_router(authorize):
                 store, releases = None, []
             return dict(enabled=False, activation=False, devices=devices,
                         repository_enabled=bool(store),
+                        automatic_signing=bool(store) and signer_available(),
                         releases=releases, jobs=[])
         with checked():
             return dict(enabled=True, activation=ota.activation,
@@ -145,12 +156,20 @@ def build_ota_router(authorize):
 
     @router.put("/releases/automatic")
     async def publish_automatic(req: Request, actor=Depends(admin)):
+        if automatic_upload_lock.locked():
+            raise HTTPException(429, 'Upload lain sedang berjalan.')
+        async with automatic_upload_lock:
+            return await automatic_upload(req, actor)
+
+    async def automatic_upload(req, actor):
         # Repository only; never enables the OTA coordinator.
         if req.app.state.bridge.ota:
             raise HTTPException(409, "Gunakan penandatanganan offline untuk LAB.")
         store = release_store(req)
         if not store:
             raise HTTPException(404, "Firmware repository tidak aktif.")
+        if not signer_available():
+            raise HTTPException(503, 'Signing service tidak tersedia.')
         with checked():
             size = int(req.headers.get("content-length", "-1"))
             target = req.headers.get("x-ota-version", "")
