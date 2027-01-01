@@ -2,11 +2,13 @@
 import asyncio
 import base64
 import logging
+import os
 import re
 import sqlite3
 import tempfile
 from contextlib import contextmanager
 from typing import Literal
+from types import SimpleNamespace
 
 from cryptography.exceptions import InvalidSignature
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -15,7 +17,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.background import BackgroundTask
 
 import mqtt_service
-from ota_releases import catalog, open_release, publish_release, validate_manifest
+import storage
+from ota_releases import catalog, open_release, publish_release, validate_manifest, private_root, public_key
 from ota_repository import public
 from ota_service import metadata_hash
 
@@ -50,6 +53,20 @@ def service(req):
     return ota
 
 
+def release_store(req):
+    """Opt-in storage only; never creates a coordinator or publishes MQTT."""
+    ota = req.app.state.bridge.ota
+    if ota:
+        return ota
+    if os.getenv("AYUKOST_FIRMWARE_REPOSITORY") != "1":
+        return None
+    with checked():
+        root = private_root(storage.ROOT / "firmware-repository")
+        pem = (root / "public.pem").read_bytes()
+        public_key(pem)
+        return SimpleNamespace(releases=private_root(root / "releases"), pem=pem)
+
+
 def build_ota_router(authorize):
     router = APIRouter(prefix="/api/ota")
 
@@ -68,8 +85,10 @@ def build_ota_router(authorize):
                 devices.append(dict(room=unit["room"], online=status["online"],
                                     presence=status["presence"], board=status["board"],
                                     version=status["firmware"], kind=status["kind"]))
+            store = release_store(req)
             return dict(enabled=False, activation=False, devices=devices,
-                        releases=[], jobs=[])
+                        repository_enabled=bool(store),
+                        releases=list(catalog(store.releases, store.pem)) if store else [], jobs=[])
         with checked():
             return dict(enabled=True, activation=ota.activation,
                         devices=[ota.readiness(u) for u in mqtt_service.snapshot()],
@@ -79,13 +98,17 @@ def build_ota_router(authorize):
 
     @router.get("/releases")
     def releases(req: Request, actor=Depends(admin)):
-        ota = service(req)
+        ota = release_store(req)
+        if not ota:
+            raise HTTPException(404, "Firmware repository tidak aktif.")
         with checked():
             return list(catalog(ota.releases, ota.pem))
 
     @router.put("/releases")
     async def publish(req: Request, actor=Depends(admin)):
-        ota = service(req)
+        ota = release_store(req)
+        if not ota:
+            raise HTTPException(404, "Firmware repository tidak aktif.")
         with checked(), tempfile.TemporaryFile(dir=ota.releases) as f:
             meta = req.headers.get("x-ota-manifest", "")
             signature = req.headers.get("x-ota-signature", "")
@@ -94,7 +117,7 @@ def build_ota_router(authorize):
             raw = base64.b64decode(meta, validate=True)
             sig = base64.b64decode(signature, validate=True)
             m = validate_manifest(raw, sig, ota.pem)
-            if int(req.headers["content-length"]) != m["size"]:
+            if int(req.headers.get("content-length", "-1")) != m["size"]:
                 raise ValueError()
             size = 0
             async for chunk in req.stream():
