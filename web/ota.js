@@ -124,7 +124,10 @@ async function otaUpload({manifest,signature,binary,version,minimum,pin,confirm}
       'X-OTA-Version':version,'X-OTA-Minimum-Version':minimum,'X-OTA-Contact-Pin':pin
     }});
     if (response.status===401) return signedOut();
-    if (!response.ok) throw Error('Upload ditolak. Periksa firmware, versi dan konfigurasi signing.');
+    if (!response.ok) {
+      const messages={403:'Akses atau konfirmasi password ditolak.',404:'Firmware repository tidak tersedia.',408:'Upload melewati batas waktu.',409:'Validasi firmware, versi atau signing gagal.',413:'Ukuran request melebihi batas upload.',415:'Format upload tidak sesuai.',503:'Layanan signing sibuk atau tidak tersedia.',507:'Ruang penyimpanan tidak cukup.'};
+      throw Error('HTTP '+response.status+': '+(messages[response.status]||'Upload firmware gagal.'));
+    }
     return changed('Firmware diverifikasi dan disimpan. Distribusi tetap terkunci.');
   }
   if (!binary.size || binary.size>16777216 || manifest.size>512 || signature.size>72)
