@@ -2,6 +2,10 @@
 import asyncio
 import base64
 import logging
+import json
+import socket
+import struct
+import io
 import re
 import sqlite3
 import tempfile
@@ -18,6 +22,7 @@ from starlette.background import BackgroundTask
 import mqtt_service
 import storage
 from ota_releases import catalog, open_release, publish_release, validate_manifest, private_root, public_key, _open
+from ota_releases import MAX_IMAGE, version
 from ota_repository import public
 from ota_service import metadata_hash
 
@@ -136,6 +141,65 @@ def build_ota_router(authorize):
             f.seek(0)
             result = await asyncio.to_thread(publish_release, ota.releases, f, raw, sig, ota.pem)
             logger.info("Rilis firmware %s aktor=%s", m["release_id"], actor)
+            return result
+
+    @router.put("/releases/automatic")
+    async def publish_automatic(req: Request, actor=Depends(admin)):
+        # Repository only; never enables the OTA coordinator.
+        if req.app.state.bridge.ota:
+            raise HTTPException(409, "Gunakan penandatanganan offline untuk LAB.")
+        store = release_store(req)
+        if not store:
+            raise HTTPException(404, "Firmware repository tidak aktif.")
+        with checked():
+            size = int(req.headers.get("content-length", "-1"))
+            target = req.headers.get("x-ota-version", "")
+            minimum = req.headers.get("x-ota-minimum-version", "")
+            pin = int(req.headers.get("x-ota-contact-pin", "-1"))
+            if not 288 <= size <= MAX_IMAGE or version(minimum) >= version(target) or pin not in (-1, 32, 33):
+                raise ValueError()
+            if (store.releases / ("ayukost-" + target)).exists():
+                raise ValueError()
+            image = bytearray()
+            async with asyncio.timeout(120):
+                async for chunk in req.stream():
+                    if len(image) + len(chunk) > size:
+                        raise ValueError()
+                    image.extend(chunk)
+            if len(image) != size or actor != await asyncio.to_thread(admin, req):
+                raise ValueError()
+            def sign():
+                meta = json.dumps(dict(size=size, version=target, minimum_version=minimum,
+                                       contact_pin=pin)).encode()
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+                    conn.settimeout(45)
+                    conn.connect("/run/ayukost-signer.sock")
+                    conn.sendall(struct.pack("!I", len(meta)) + meta)
+                    conn.sendall(image)
+                    def read(n):
+                        buf = bytearray()
+                        while len(buf) < n:
+                            part = conn.recv(n-len(buf))
+                            if not part:
+                                raise ValueError()
+                            buf.extend(part)
+                        return bytes(buf)
+                    length, = struct.unpack("!I", read(4))
+                    if not 1 <= length <= 1024:
+                        raise ValueError()
+                    result = json.loads(read(length))
+                    if set(result) != {"manifest", "signature"}:
+                        raise ValueError()
+                    return (base64.b64decode(result["manifest"], validate=True),
+                            base64.b64decode(result["signature"], validate=True))
+            raw, sig = await asyncio.to_thread(sign)
+            if actor != await asyncio.to_thread(admin, req):
+                raise ValueError()
+            m = validate_manifest(raw, sig, store.pem)
+            if (m["version"], m["minimum_version"], m["contact_pin"]) != (target, minimum, pin):
+                raise ValueError()
+            result = await asyncio.to_thread(publish_release, store.releases, io.BytesIO(image), raw, sig, store.pem)
+            logger.info("Rilis firmware otomatis %s aktor=%s sha256=%s", target, actor, m["sha256"])
             return result
 
     @router.post("/jobs")
