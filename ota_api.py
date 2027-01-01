@@ -115,6 +115,8 @@ def build_ota_router(authorize, reauthenticate=None):
                         releases=releases, jobs=[])
         with checked():
             return dict(enabled=True, activation=ota.activation,
+                        production_pilot=ota.production_pilot,
+                        automatic_signing=ota.production_pilot and signer_available(),
                         devices=[ota.readiness(u) for u in mqtt_service.snapshot()],
                         releases=[dict(m, rollout=ota.repo.policy(m["release_id"]))
                                   for m in catalog(ota.releases, ota.pem)],
@@ -165,7 +167,7 @@ def build_ota_router(authorize, reauthenticate=None):
 
     async def automatic_upload(req, actor):
         # Repository only; never enables the OTA coordinator.
-        if req.app.state.bridge.ota:
+        if req.app.state.bridge.ota and not req.app.state.bridge.ota.production_pilot:
             raise HTTPException(409, "Gunakan penandatanganan offline untuk LAB.")
         store = release_store(req)
         if not store:
