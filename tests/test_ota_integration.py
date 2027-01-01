@@ -192,7 +192,14 @@ class OTALab(APIBase):
         raw = canonical(self.m)
         self.headers = {"Content-Type": "application/octet-stream", "X-OTA-Manifest": base64.b64encode(raw).decode(),
                         "X-OTA-Signature": base64.b64encode(sign(key, raw)).decode()}
-        self.assertEqual(self.http.get("/api/ota").json(), {"enabled": False})
+        disabled = self.http.get("/api/ota")
+        self.assertEqual(disabled.status_code, 200)
+        inventory = disabled.json()
+        self.assertIs(inventory["enabled"], False)
+        self.assertIs(inventory["activation"], False)
+        self.assertEqual(inventory["releases"], [])
+        self.assertEqual(inventory["jobs"], [])
+        self.assertEqual(sorted(d["room"] for d in inventory["devices"]), list(range(1, 61)))
         self.bridge = self.http.app.state.bridge
         self.unit = dict(mqtt.snapshot()[0], key=(0, 1), host="lab.example", port=443, tls=True, saved=True)
         snapshot = patch.object(mqtt, "snapshot", return_value=[self.unit])
