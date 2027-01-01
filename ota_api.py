@@ -7,6 +7,8 @@ import socket
 import struct
 import io
 import stat
+import os
+import shutil
 import re
 import sqlite3
 import tempfile
@@ -31,7 +33,7 @@ logger = logging.getLogger("uvicorn.error")
 
 def signer_available():
     try:
-        return stat.S_ISSOCK(__import__('os').stat('/run/ayukost-signer.sock').st_mode)
+        return stat.S_ISSOCK(os.stat('/run/ayukost-signer.sock').st_mode)
     except OSError:
         return False
 
@@ -179,12 +181,17 @@ def build_ota_router(authorize):
                 raise ValueError()
             if (store.releases / ("ayukost-" + target)).exists():
                 raise ValueError()
+            if shutil.disk_usage(store.releases).free < size * 3 + 128 * 1024 * 1024:
+                raise HTTPException(507, 'Ruang penyimpanan tidak cukup.')
             image = bytearray()
-            async with asyncio.timeout(120):
-                async for chunk in req.stream():
-                    if len(image) + len(chunk) > size:
-                        raise ValueError()
-                    image.extend(chunk)
+            try:
+                async with asyncio.timeout(120):
+                    async for chunk in req.stream():
+                        if len(image) + len(chunk) > size:
+                            raise ValueError()
+                        image.extend(chunk)
+            except TimeoutError:
+                raise HTTPException(408, 'Upload melewati batas waktu.') from None
             if len(image) != size or actor != await asyncio.to_thread(admin, req):
                 raise ValueError()
             def sign():
