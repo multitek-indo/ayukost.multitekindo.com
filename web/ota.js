@@ -15,7 +15,12 @@ function otaPage(view) {
   if (!view.enabled) return `<section class="panel spacious"><h2>OTA dinonaktifkan</h2>
     <p>Pembaruan hanya tersedia di server LAB dengan kunci publik dan papan uji terdaftar.</p>
     <p>ESP32 lama memerlukan pemasangan firmware awal melalui USB.</p>
-    ${otaButton('otaRefresh','','Periksa lagi')}</section>`;
+    ${otaButton('otaRefresh','','Periksa lagi')}</section>
+    <section class="panel spacious"><h2>Inventaris firmware</h2>
+      <p>Monitoring saja. Versi ditampilkan dari balasan MQTT perangkat online; kesiapan OTA belum diverifikasi.</p>
+      <div class="tableWrap"><table><thead><tr><th>Kamar</th><th>Status</th><th>Identitas papan</th><th>Firmware</th></tr></thead>
+      <tbody>${(view.devices||[]).map(d=>`<tr><td>${num(d.room)}</td><td>${esc(d.online?'Online':d.presence==='unseen'?'Belum terdeteksi':'Offline / gangguan')}</td><td>${esc(d.board||'—')}</td><td>${esc(d.version||'—')}</td></tr>`).join('')}</tbody></table></div>
+    </section>`;
   const running = view.jobs.filter(otaActive);
   const ready = view.devices.filter(d=>!d.reason && !running.some(j=>j.room===d.room));
   return `<div class="otaPanels">
@@ -108,6 +113,6 @@ async function otaUpload({manifest,signature,binary}) {
   return changed('Rilis diverifikasi dan disimpan.');
 }
 setInterval(()=>{
-  if (page==='ota' && data?.user.admin && !document.hidden && !busy && !dialog.open && otaView?.enabled)
+  if (page==='ota' && data?.user.admin && !document.hidden && !busy && !dialog.open && otaView)
     run(render);
 },10000);
