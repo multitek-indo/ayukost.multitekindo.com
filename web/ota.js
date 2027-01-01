@@ -72,6 +72,7 @@ async function otaClick(button) {
     <label>Firmware .bin<input type="file" name="binary" accept=".bin" required></label>
     <label>Versi target<input name="version" placeholder="1.0.4" pattern="[0-9]+\\.[0-9]+\\.[0-9]+" required></label>
     <label>Versi minimum<input name="minimum" placeholder="1.0.3" pattern="[0-9]+\\.[0-9]+\\.[0-9]+" required></label>
+    <label>Konfirmasi password Super Admin<input type="password" name="confirm" autocomplete="current-password" required></label>
     <label>GPIO feedback<select name="pin"><option value="-1">Nonaktif</option><option value="32">32</option><option value="33">33</option></select></label>
     <button class="primary wide">Verifikasi dan simpan</button></form>`);
   if (key==='otaUpload') return modal('Tambah rilis bertanda tangan',`<form id="otaRelease">
@@ -114,11 +115,12 @@ async function otaDownload(inputs) {
   await api('ota/jobs','POST',{room:device.room,revision:device.revision,release_id:inputs.release});
   return changed('Unduhan masuk antrean. Aktivasi tetap terpisah.');
 }
-async function otaUpload({manifest,signature,binary,version,minimum,pin}) {
+async function otaUpload({manifest,signature,binary,version,minimum,pin,confirm}) {
   if (!otaView.enabled && otaView.automatic_signing && !manifest) {
     if (!binary?.size || binary.size>16777216) throw Error('Ukuran firmware tidak valid.');
     const response=await fetch('/api/ota/releases/automatic',{method:'PUT',body:binary,headers:{
       'Content-Type':'application/octet-stream','X-AyuKost':'1',
+      'X-OTA-Confirm':btoa(String.fromCharCode(...new TextEncoder().encode(confirm))),
       'X-OTA-Version':version,'X-OTA-Minimum-Version':minimum,'X-OTA-Contact-Pin':pin
     }});
     if (response.status===401) return signedOut();
