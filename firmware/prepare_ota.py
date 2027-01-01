@@ -19,14 +19,19 @@ def prepare(args):
         raise ValueError("Use a new private directory outside Git")
     if not VERSION.fullmatch(args.version) or not re.fullmatch(r"https://[A-Za-z0-9.-]{1,180}", args.origin):
         raise ValueError("Use a semantic version and a fixed HTTPS LAB origin without a path")
-    if args.origin.lower() == "https://ayukost.multitekindo.com":
+    pilot = getattr(args, "production_pilot", False)
+    if pilot and args.origin != "https://ayukost.multitekindo.com":
+        raise ValueError("Pilot requires the production HTTPS origin")
+    if not pilot and args.origin.lower() == "https://ayukost.multitekindo.com":
         raise ValueError("Use a dedicated LAB host")
     pem = public_key(args.public_key.read_bytes()).public_bytes(
         serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
     if (args.mode == "commission") != bool(args.config):
         raise ValueError("Only commissioning requires and accepts local credentials")
-    if args.config and b"mqttweb.multitekindo.com" in args.config.read_bytes():
+    if not pilot and args.config and b"mqttweb.multitekindo.com" in args.config.read_bytes():
         raise ValueError("Use isolated LAB credentials and broker")
+    if pilot and args.allow_lab_activation:
+        raise ValueError("Production pilot activation remains locked pending qualification")
     os.umask(0o077)
     target.mkdir(parents=True, exist_ok=False)
     src = ROOT / "src"
@@ -60,6 +65,8 @@ if __name__ == "__main__":
     parser.add_argument("--public-key", required=True, type=Path)
     parser.add_argument("--pin", type=int, choices=(-1, 32, 33), default=-1)
     parser.add_argument("--allow-lab-activation", action="store_true")
+    parser.add_argument("--production-pilot", action="store_true",
+                        help="prepare a production-origin sketch for isolated bench qualification")
     parser.add_argument("--isolated-hardware-lab", action="store_true", required=True,
                         help="confirm isolated setup, GPIO25 enabled, no mains load")
     prepare(parser.parse_args())

@@ -32,11 +32,11 @@ function otaPage(view) {
   const ready = view.devices.filter(d=>!d.reason && !running.some(j=>j.room===d.room));
   return `<div class="otaPanels">
     <section class="panel spacious">
-      <div class="panelTitle"><h2>Firmware LAB</h2>${otaButton('otaRefresh','','Perbarui status')}</div>
+      <div class="panelTitle"><h2>${view.production_pilot?'Firmware pilot produksi':'Firmware LAB'}</h2>${otaButton('otaRefresh','','Perbarui status')}</div>
       <p>${ready.length} dari ${view.devices.length} papan siap · ${running.length} job aktif · Aktivasi ${view.activation?'perlu persetujuan':'terkunci'}</p>
       <p>Uji satu papan hingga berhasil. Setelah itu, maksimal tiga papan sekaligus. Aktivasi memulai ulang ESP32 dan dapat memutus listrik.</p>
       <div class="actions">${otaButton('otaUpload','','Tambah rilis')}
-        <button class="primary" ${action('otaStart')} ${!ready.length||!view.releases.some(r=>r.rollout!=='halted')?'disabled':''}>Pilih papan</button>
+        <button class="primary" ${action('otaStart')} ${view.production_pilot||!ready.length||!view.releases.some(r=>r.rollout!=='halted')?'disabled':''}>Pilih papan</button>
       </div>
       ${view.releases.map(r=>`<details><summary>${esc(r.release_id)} · ${otaLabel(r.rollout)}</summary>
         <p>Mulai versi ${esc(r.minimum_version)} · ${r.size} byte · GPIO umpan balik ${r.contact_pin<0?'nonaktif':r.contact_pin}</p>
@@ -67,7 +67,7 @@ function otaPage(view) {
 async function otaClick(button) {
   const {action:key,id}=button.dataset;
   if (key==='otaRefresh') return render();
-  if (key==='otaUpload' && !otaView.enabled && otaView.automatic_signing) return modal('Upload firmware',`<form id="otaRelease">
+  if (key==='otaUpload' && otaView.automatic_signing) return modal('Upload firmware',`<form id="otaRelease">
     <p>Unggah aplikasi universal ESP32. Signing otomatis; distribusi tetap terkunci.</p>
     <label>Firmware .bin<input type="file" name="binary" accept=".bin" required></label>
     <label>Versi target<input name="version" placeholder="1.0.4" pattern="[0-9]+\\.[0-9]+\\.[0-9]+" required></label>
@@ -116,7 +116,7 @@ async function otaDownload(inputs) {
   return changed('Unduhan masuk antrean. Aktivasi tetap terpisah.');
 }
 async function otaUpload({manifest,signature,binary,version,minimum,pin,confirm}) {
-  if (!otaView.enabled && otaView.automatic_signing && !manifest) {
+  if (otaView.automatic_signing && !manifest) {
     if (!binary?.size || binary.size>16777216) throw Error('Ukuran firmware tidak valid.');
     const response=await fetch('/api/ota/releases/automatic',{method:'PUT',body:binary,headers:{
       'Content-Type':'application/octet-stream','X-AyuKost':'1',

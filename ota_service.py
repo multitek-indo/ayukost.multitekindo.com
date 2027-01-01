@@ -8,6 +8,7 @@ import secrets
 import sqlite3
 import threading
 import time
+from pathlib import Path
 
 from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 
@@ -20,24 +21,31 @@ logger = logging.getLogger("uvicorn.error")
 
 
 def configured(bridge, https):
-    if os.getenv("AYUKOST_OTA_LAB") != "1":
+    pilot = os.getenv("AYUKOST_OTA_PRODUCTION_PILOT") == "1"
+    lab = os.getenv("AYUKOST_OTA_LAB") == "1"
+    if pilot == lab:
         return None
     try:
-        broker = mqtt.broker_host(os.environ["AYUKOST_OTA_LAB_BROKER"], 443, True)
-        if (not https or storage.ROOT.resolve().is_relative_to("/var/lib/ayukost")
-                or broker == "mqttweb.multitekindo.com"):
+        broker = mqtt.broker_host("mqttweb.multitekindo.com" if pilot else os.environ["AYUKOST_OTA_LAB_BROKER"], 443, True)
+        if (not https or (pilot and storage.ROOT.resolve() != Path("/var/lib/ayukost"))
+                or (not pilot and (storage.ROOT.resolve().is_relative_to("/var/lib/ayukost")
+                or broker == "mqttweb.multitekindo.com"))):
             raise ValueError("LAB only")
         boards = {}
-        for pair in os.environ["AYUKOST_OTA_LAB_BOARDS"].split(","):
+        for pair in os.environ["AYUKOST_OTA_PILOT_BOARDS" if pilot else "AYUKOST_OTA_LAB_BOARDS"].split(","):
             room, board = pair.split("=")
             n = int(room)
             if (not 1 <= n <= 60 or n in boards or board in boards.values()
                     or not re.fullmatch("[0-9a-f]{12}", board)):
                 raise ValueError("invalid board list")
             boards[n] = board
-        root = private_root(storage.ROOT / "ota-lab")
+        if pilot and len(boards) != 1:
+            raise ValueError("Exactly one pilot board required")
+        root = private_root(storage.ROOT / ("firmware-repository" if pilot else "ota-lab"))
         pem = (root / "public.pem").read_bytes()
-        return Coordinator(bridge, root, pem, boards, broker, os.getenv("AYUKOST_OTA_LAB_ACTIVATION") == "1")
+        coordinator = Coordinator(bridge, root, pem, boards, broker, not pilot and os.getenv("AYUKOST_OTA_LAB_ACTIVATION") == "1")
+        coordinator.production_pilot = pilot
+        return coordinator
     except (KeyError, OSError, ValueError, UnsupportedAlgorithm, sqlite3.Error):
         logger.error("Konfigurasi OTA LAB ditolak. OTA dinonaktifkan.")
         return None
@@ -57,6 +65,7 @@ class Coordinator:
         public_key(pem)
         self.bridge, self.pem, self.boards, self.broker = bridge, pem, boards, broker
         self.activation = allow_activation
+        self.production_pilot = False
         self.releases = private_root(root / "releases")
         self.repo = JobRepository(root / "jobs.sqlite3")
         self.repo.initialize()
@@ -135,6 +144,8 @@ class Coordinator:
         return m, sig
 
     def start(self, room, release, revision, actor):
+        if self.production_pilot:
+            raise ValueError("Pilot download locked pending hardware qualification.")
         m, _ = self._verified(release)
         with self.lock:
             u = mqtt.snapshot()[room - 1]
