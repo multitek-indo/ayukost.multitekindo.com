@@ -150,7 +150,7 @@ finish() {
     exit "$code"
 }
 trap finish EXIT
-install -m 0644 app.py bench_commands.py billing.py samples.py storage.py mqtt_service.py manual_control.py ota_api.py ota_service.py ota_jobs.py ota_repository.py ota_releases.py esp_simulator.py requirements.txt "$release/"
+install -m 0644 app.py bench_commands.py billing.py samples.py storage.py mqtt_service.py manual_control.py ota_api.py ota_service.py ota_jobs.py ota_repository.py ota_releases.py ota_signing.py ota_key_provision.py ota_signer_service.py esp_simulator.py requirements.txt "$release/"
 install -d -m 0755 "$release/web"
 install -m 0644 web/* "$release/web/"
 python3 -m venv "$release/.venv"
@@ -207,3 +207,9 @@ printf '%s\n' "$backup" > "$BACK/last-runtime.new"
 mv -T "$BACK/last-runtime.new" "$BACK/last-runtime"
 echo 'AyuKost 1.3.0-lab aktif. Drop-in systemd termasuk Cloudflare dipertahankan.'
 echo "Checkpoint runtime tersimpan di $backup"
+if [[ $preproduction == 0 && ${AYUKOST_SETUP_SIGNER:-0} == 1 ]]; then
+    # Runtime checkpoint is already durable. Signer failure must not roll back normal control.
+    if ! bash deploy/setup-signer.sh; then
+        echo 'Signer setup gagal; runtime utama tetap aktif. Periksa konfigurasi signer.' >&2
+    fi
+fi
