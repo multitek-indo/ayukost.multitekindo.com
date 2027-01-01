@@ -61,7 +61,15 @@ def build_ota_router(authorize):
     def overview(req: Request, actor=Depends(admin)):
         ota = req.app.state.bridge.ota
         if not ota:
-            return {"enabled": False}
+            bridge = req.app.state.bridge
+            devices = []
+            for unit in mqtt_service.snapshot():
+                status = bridge.status(unit)
+                devices.append(dict(room=unit["room"], online=status["online"],
+                                    presence=status["presence"], board=status["board"],
+                                    version=status["firmware"], kind=status["kind"]))
+            return dict(enabled=False, activation=False, devices=devices,
+                        releases=[], jobs=[])
         with checked():
             return dict(enabled=True, activation=ota.activation,
                         devices=[ota.readiness(u) for u in mqtt_service.snapshot()],
