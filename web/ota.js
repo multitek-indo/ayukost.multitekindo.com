@@ -67,7 +67,7 @@ function otaPage(view) {
 async function otaClick(button) {
   const {action:key,id}=button.dataset;
   if (key==='otaRefresh') return render();
-  if (key==='otaUpload' && !otaView.enabled) return modal('Upload firmware',`<form id="otaRelease">
+  if (key==='otaUpload' && !otaView.enabled && otaView.automatic_signing) return modal('Upload firmware',`<form id="otaRelease">
     <p>Unggah aplikasi universal ESP32. Signing otomatis; distribusi tetap terkunci.</p>
     <label>Firmware .bin<input type="file" name="binary" accept=".bin" required></label>
     <label>Versi target<input name="version" placeholder="1.0.4" pattern="[0-9]+\\.[0-9]+\\.[0-9]+" required></label>
@@ -115,7 +115,7 @@ async function otaDownload(inputs) {
   return changed('Unduhan masuk antrean. Aktivasi tetap terpisah.');
 }
 async function otaUpload({manifest,signature,binary,version,minimum,pin}) {
-  if (!otaView.enabled) {
+  if (!otaView.enabled && otaView.automatic_signing && !manifest) {
     if (!binary?.size || binary.size>16777216) throw Error('Ukuran firmware tidak valid.');
     const response=await fetch('/api/ota/releases/automatic',{method:'PUT',body:binary,headers:{
       'Content-Type':'application/octet-stream','X-AyuKost':'1',
