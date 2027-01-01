@@ -16,6 +16,13 @@ function otaPage(view) {
     <p>Pembaruan hanya tersedia di server LAB dengan kunci publik dan papan uji terdaftar.</p>
     <p>ESP32 lama memerlukan pemasangan firmware awal melalui USB.</p>
     ${otaButton('otaRefresh','','Periksa lagi')}</section>
+    <section class="panel spacious"><h2>Repository firmware</h2>
+      <p>Penyimpanan rilis tidak mengirim perintah ke ESP32. Distribusi dan aktivasi tetap terkunci.</p>
+      ${view.repository_enabled?otaButton('otaUpload','','Tambah rilis'):'<p>Repository belum dikonfigurasi.</p>'}
+      ${(view.releases||[]).map(r=>`<details><summary>${esc(r.release_id)} · ${esc(r.version)}</summary>
+        <p>${num(r.size)} byte · Versi minimum ${esc(r.minimum_version)}</p>
+        <small>SHA-256</small><code>${esc(r.sha256)}</code></details>`).join('')||noData('Belum ada rilis bertanda tangan.')}
+    </section>
     <section class="panel spacious"><h2>Inventaris firmware</h2>
       <p>Monitoring saja. Versi ditampilkan dari balasan MQTT perangkat online; kesiapan OTA belum diverifikasi.</p>
       <div class="tableWrap"><table><thead><tr><th>Kamar</th><th>Status</th><th>Identitas papan</th><th>Firmware</th></tr></thead>

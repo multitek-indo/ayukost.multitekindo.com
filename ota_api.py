@@ -7,15 +7,17 @@ import sqlite3
 import tempfile
 from contextlib import contextmanager
 from typing import Literal
+from types import SimpleNamespace
 
-from cryptography.exceptions import InvalidSignature
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.background import BackgroundTask
 
 import mqtt_service
-from ota_releases import catalog, open_release, publish_release, validate_manifest
+import storage
+from ota_releases import catalog, open_release, publish_release, validate_manifest, private_root, public_key, _open
 from ota_repository import public
 from ota_service import metadata_hash
 
@@ -39,7 +41,7 @@ class Approval(BaseModel):
 def checked():
     try:
         yield
-    except (OSError, ValueError, InvalidSignature, sqlite3.Error):
+    except (OSError, ValueError, InvalidSignature, UnsupportedAlgorithm, sqlite3.Error):
         raise HTTPException(409, "Periksa tanda tangan, berkas, status perangkat dan batas peluncuran.") from None
 
 
@@ -48,6 +50,22 @@ def service(req):
     if not ota:
         raise HTTPException(404, "OTA LAB tidak aktif.")
     return ota
+
+
+def release_store(req):
+    """Storage enabled by provisioned trust key only; never creates a coordinator or publishes MQTT."""
+    ota = req.app.state.bridge.ota
+    if ota:
+        return ota
+    root = storage.ROOT / "firmware-repository"
+    if not (root / "public.pem").is_file():
+        return None
+    with checked():
+        root = private_root(root)
+        with _open(root / "public.pem", 2048) as key_file:
+            pem = key_file.read()
+        public_key(pem)
+        return SimpleNamespace(releases=private_root(root / "releases"), pem=pem)
 
 
 def build_ota_router(authorize):
@@ -68,8 +86,15 @@ def build_ota_router(authorize):
                 devices.append(dict(room=unit["room"], online=status["online"],
                                     presence=status["presence"], board=status["board"],
                                     version=status["firmware"], kind=status["kind"]))
+            try:
+                store = release_store(req)
+                releases = list(catalog(store.releases, store.pem)) if store else []
+            except (HTTPException, OSError, ValueError):
+                logger.warning("Firmware repository unavailable; inventory remains active")
+                store, releases = None, []
             return dict(enabled=False, activation=False, devices=devices,
-                        releases=[], jobs=[])
+                        repository_enabled=bool(store),
+                        releases=releases, jobs=[])
         with checked():
             return dict(enabled=True, activation=ota.activation,
                         devices=[ota.readiness(u) for u in mqtt_service.snapshot()],
@@ -79,13 +104,17 @@ def build_ota_router(authorize):
 
     @router.get("/releases")
     def releases(req: Request, actor=Depends(admin)):
-        ota = service(req)
+        ota = release_store(req)
+        if not ota:
+            raise HTTPException(404, "Firmware repository tidak aktif.")
         with checked():
             return list(catalog(ota.releases, ota.pem))
 
     @router.put("/releases")
     async def publish(req: Request, actor=Depends(admin)):
-        ota = service(req)
+        ota = release_store(req)
+        if not ota:
+            raise HTTPException(404, "Firmware repository tidak aktif.")
         with checked(), tempfile.TemporaryFile(dir=ota.releases) as f:
             meta = req.headers.get("x-ota-manifest", "")
             signature = req.headers.get("x-ota-signature", "")
@@ -94,7 +123,7 @@ def build_ota_router(authorize):
             raw = base64.b64decode(meta, validate=True)
             sig = base64.b64decode(signature, validate=True)
             m = validate_manifest(raw, sig, ota.pem)
-            if int(req.headers["content-length"]) != m["size"]:
+            if int(req.headers.get("content-length", "-1")) != m["size"]:
                 raise ValueError()
             size = 0
             async for chunk in req.stream():
@@ -106,7 +135,7 @@ def build_ota_router(authorize):
                 raise ValueError()
             f.seek(0)
             result = await asyncio.to_thread(publish_release, ota.releases, f, raw, sig, ota.pem)
-            logger.info("Rilis OTA LAB %s aktor=%s", m["release_id"], actor)
+            logger.info("Rilis firmware %s aktor=%s", m["release_id"], actor)
             return result
 
     @router.post("/jobs")
