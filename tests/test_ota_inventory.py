@@ -30,9 +30,14 @@ class InventoryTests(unittest.TestCase):
             key = ec.generate_private_key(ec.SECP256R1())
             (root / "public.pem").write_bytes(key.public_key().public_bytes(
                 serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
+            (root / "public.pem").chmod(0o600)
             store = release_store(req)
             self.assertEqual(store.releases, root / "releases")
             self.assertTrue(store.releases.is_dir())
+            (root / "public.pem").write_bytes(b"invalid key")
+            with self.assertRaises(HTTPException) as invalid:
+                release_store(req)
+            self.assertEqual(invalid.exception.status_code, 409)
             with self.assertRaises(HTTPException) as error:
                 service(req)
             self.assertEqual(error.exception.status_code, 404)
