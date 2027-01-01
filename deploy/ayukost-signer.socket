@@ -1,0 +1,16 @@
+[Unit]
+Description=AyuKost local firmware signing socket
+
+[Socket]
+ListenStream=/run/ayukost-signer.sock
+SocketUser=root
+SocketGroup=ayukost
+SocketMode=0660
+Accept=yes
+MaxConnections=2
+TriggerLimitIntervalSec=60
+TriggerLimitBurst=10
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

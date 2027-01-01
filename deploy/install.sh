@@ -48,7 +48,7 @@ cleanup() {
     fi
 }
 trap cleanup EXIT
-install -m 0644 app.py bench_commands.py billing.py storage.py samples.py mqtt_service.py manual_control.py ota_api.py ota_service.py ota_jobs.py ota_repository.py ota_releases.py esp_simulator.py requirements.txt "$APP/"
+install -m 0644 app.py bench_commands.py billing.py storage.py samples.py mqtt_service.py manual_control.py ota_api.py ota_service.py ota_jobs.py ota_repository.py ota_releases.py ota_signing.py ota_key_provision.py ota_signer_service.py esp_simulator.py requirements.txt "$APP/"
 install -d -m 0755 "$APP/web"
 install -m 0644 web/* "$APP/web/"
 python3 -m venv "$APP/.venv"
@@ -77,6 +77,7 @@ for i in {1..20}; do
        curl -fsS --noproxy '*' --max-time 2 "http://127.0.0.1:$PORT/api/health" 2>/dev/null |
        grep -q '"service":"ayukost"'; then
         systemctl enable ayukost.service
+        if [[ ${AYUKOST_SETUP_SIGNER:-0} == 1 ]]; then bash deploy/setup-signer.sh; fi
         echo "AyuKost aktif dalam simulasi di 127.0.0.1:$PORT"
         exit 0
     fi

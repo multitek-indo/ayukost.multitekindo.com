@@ -1,0 +1,26 @@
+[Unit]
+Description=AyuKost isolated firmware signer
+
+[Service]
+User=ayukost-signer
+Group=ayukost-signer
+ExecStart=/opt/ayukost/.venv/bin/python /opt/ayukost/ota_signer_service.py /var/lib/ayukost-signer
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+InaccessiblePaths=/var/lib/ayukost
+CapabilityBoundingSet=
+UMask=0077
+RuntimeMaxSec=45
+MemoryMax=192M
+TasksMax=8
