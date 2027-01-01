@@ -43,10 +43,36 @@
 // 1. DEVICE CONFIGURATION
 // ==================================================
 
+// Explicit opt-in: legacy builds remain unchanged.
+// Universal builds never include per-room credentials.
+#if defined(AYUKOST_OTA_UNIVERSAL) && defined(AYUKOST_OTA_COMMISSION)
+#error "Select commissioning or universal build, not both"
+#endif
+#if !defined(AYUKOST_OTA_UNIVERSAL)
 #if __has_include("ayukost_config.h")
 #include "ayukost_config.h"
 #else
 #include "ayukost_config.example.h"
+#endif
+#endif
+#if defined(AYUKOST_OTA_COMMISSION) || defined(AYUKOST_OTA_UNIVERSAL)
+#include "device_migration.h"
+static ayukost_ota::DeviceConfig runtimeConfig{};
+static bool configReady = false;
+static bool loadRuntimeConfig() {
+#ifdef AYUKOST_OTA_COMMISSION
+    if (!ayukost_ota::migrateLocalConfig(ROOM, URI, USER, PASSWORD, AP_PASSWORD))
+        return false;
+#endif
+    return ayukost_ota::readDeviceConfig(runtimeConfig) == ayukost_ota::ConfigResult::Ok;
+}
+#endif
+#ifdef AYUKOST_OTA_UNIVERSAL
+#define ROOM (static_cast<int>(runtimeConfig.room))
+#define URI (runtimeConfig.uri)
+#define USER (runtimeConfig.username)
+#define PASSWORD (runtimeConfig.password)
+#define AP_PASSWORD (runtimeConfig.ap_password)
 #endif
 
 constexpr int RELAY = 25;
@@ -70,10 +96,12 @@ static_assert(CONTACT_PIN == -1 || CONTACT_PIN == 32 || CONTACT_PIN == 33,
 
 constexpr char VERSION[] = "1.0.3";
 
+#ifndef AYUKOST_OTA_UNIVERSAL
 static_assert(
     ROOM >= 1 && ROOM <= 60,
     "Nomor kamar harus 1 sampai 60."
 );
+#endif
 
 // ==================================================
 // 2. TIMING CONFIGURATION
@@ -1155,6 +1183,13 @@ void setup() {
 
     Serial.begin(115200);
 
+#if defined(AYUKOST_OTA_COMMISSION) || defined(AYUKOST_OTA_UNIVERSAL)
+    configReady = loadRuntimeConfig();
+    if (!configReady) {
+        Serial.println("[CONFIG] Invalid or unavailable device configuration; network disabled");
+        return;
+    }
+#endif
     configureIdentity();
 
     if (!BENCH_MODE) openStorage();
@@ -1203,6 +1238,9 @@ void setup() {
 // ==================================================
 
 void loop() {
+#if defined(AYUKOST_OTA_COMMISSION) || defined(AYUKOST_OTA_UNIVERSAL)
+    if (!configReady) { vTaskDelay(pdMS_TO_TICKS(1000)); return; }
+#endif
 
     wifiRecovery::supervise();
 
