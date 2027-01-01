@@ -79,7 +79,7 @@ def verify(folder):
         inc = user / "libraries/ArduinoJson/src"
         run("g++", "-std=c++17", "-I", inc, "-I", ROOT / "firmware/src",
             ROOT / "tests/ota_manifest_host.cpp", "-o", build / "parser")
-        run(build / "parser", input=canonical(manifest))
+        run(build / "parser", version, input=canonical(manifest))
         print("PASS ephemeral signature and real application readback")
 
 
