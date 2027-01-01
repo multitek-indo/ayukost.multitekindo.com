@@ -85,7 +85,7 @@ def release_store(req):
         return SimpleNamespace(releases=private_root(root / "releases"), pem=pem)
 
 
-def build_ota_router(authorize):
+def build_ota_router(authorize, reauthenticate=None):
     router = APIRouter(prefix="/api/ota")
 
     def admin(req: Request):
@@ -170,6 +170,14 @@ def build_ota_router(authorize):
         store = release_store(req)
         if not store:
             raise HTTPException(404, "Firmware repository tidak aktif.")
+        if reauthenticate is None:
+            raise HTTPException(503, 'Autentikasi ulang tidak tersedia.')
+        credential = req.headers.get('x-ota-confirm', '')
+        if not credential or len(credential) > 1024:
+            raise HTTPException(403, 'Konfirmasi kata sandi diperlukan.')
+        with checked():
+            password = base64.b64decode(credential, validate=True).decode('utf-8')
+        await asyncio.to_thread(reauthenticate, req, password)
         if not signer_available():
             raise HTTPException(503, 'Signing service tidak tersedia.')
         with checked():
