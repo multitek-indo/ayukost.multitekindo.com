@@ -4,10 +4,18 @@ from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from ota_api import build_ota_router
+from fastapi import HTTPException
+from ota_api import build_ota_router, service
 
 
 class InventoryTests(unittest.TestCase):
+    def test_disabled_coordinator_rejects_mutating_operations(self):
+        req = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+            bridge=SimpleNamespace(ota=None))))
+        with self.assertRaises(HTTPException) as error:
+            service(req)
+        self.assertEqual(error.exception.status_code, 404)
+
     def test_disabled_inventory(self):
         @contextmanager
         def authorize(req, admin=False):
