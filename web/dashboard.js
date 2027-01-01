@@ -4,7 +4,7 @@ const dialog = $('#dialog');
 const pages = {
   home: ['Ringkasan', 'home'], rooms: ['Daftar kamar', 'door'],
   schedule: ['Jadwal listrik', 'calendar'], logs: ['Riwayat aktivitas', 'history'],
-  users: ['Pengguna', 'users'], mqtt: ['Koneksi MQTT', 'wifi'], cashflow: ['Cashflow','history'], property: ['Pengaturan kos','building']
+  users: ['Pengguna', 'users'], mqtt: ['Koneksi MQTT', 'wifi'], ota: ['Firmware OTA', 'grid'], cashflow: ['Cashflow','history'], property: ['Pengaturan kos','building']
 };
 const states = {
   active: ['Aktif', 'bolt'], grace: ['Kompensasi', 'clock'],
@@ -111,7 +111,7 @@ function nav() {
   const link = key => `<button ${action('nav',key)} ${key===page?'aria-current="page"':''}>
     ${icon(pages[key][1])}${pages[key][0]}</button>`;
   $('#nav').innerHTML = `<small>Menu utama</small>${['home','rooms','schedule','logs','cashflow'].map(link).join('')}
-    ${admin ? '<small>Administrasi</small>' + link('users') + link('mqtt') + link('property') : ''}`;
+    ${admin ? '<small>Administrasi</small>' + link('users') + link('mqtt') + link('ota') + link('property') : ''}`;
   const name = data.user.name;
   $('#account').innerHTML = `<span class="avatar">${esc(name.slice(0,1).toUpperCase())}</span>
     <span><strong>${esc(name)}</strong><small>${admin?'Super admin':'Pengelola'}</small></span>`;
@@ -289,6 +289,7 @@ async function render() {
   if (page==='rooms'||page==='schedule') html=roomPage();
   if (page==='logs') html=logsPage(await api('events?room='+eventRoom));
   if (page==='users') html=usersPage(await api('users'));
+  if (page==='ota') html=otaPage(await api('ota'));
   if (page==='mqtt') html=mqttPage(await api('mqtt'));
   if (page==='property') html=propertyPage();
   if (page==='cashflow') html=cashflowPage(await api('management/cashflow'+cashQuery()));
@@ -315,7 +316,7 @@ async function refresh(quiet=false) {
   if (quiet && old && old.property_name===data.property_name && old.mode===data.mode && old.today===data.today && JSON.stringify(old.rooms)===JSON.stringify(data.rooms)
     && JSON.stringify(old.user)===JSON.stringify(data.user) && old.events[0]?.id===data.events[0]?.id) return;
   theme(data.user);
-  if (!data.user.admin && ['users','mqtt','property'].includes(page)) page='home';
+  if (!data.user.admin && ['users','mqtt','ota','property'].includes(page)) page='home';
   $('#login').hidden = true;
   $('#shell').hidden = false;
   nav();
@@ -434,6 +435,7 @@ async function click(button) {
   }
   if (key==='close') {dialog.close();return;}
   if (!data) return;
+  if (key.startsWith('ota') && data.user.admin && page==='ota') return otaClick(button);
   const r = roomById(id);
   switch (key) {
     case 'menu': $('aside').classList.toggle('open'); return;
@@ -559,6 +561,8 @@ function confirmIdentityChange(room, fields) {
 async function submit(form) {
   const inputs = Object.fromEntries(new FormData(form));
   switch (form.id) {
+    case 'otaRelease': return otaUpload(inputs);
+    case 'otaDownload': return otaDownload(inputs);
     case 'loginForm':
       if ((await api('login','POST',inputs)).reset_required) {
         return modal('Buat password baru',`<p>Gunakan kode 8 karakter dari super admin. Kode berlaku 15 menit sejak reset.</p>

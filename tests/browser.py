@@ -15,6 +15,69 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import storage
 
 
+def ota_checks(page):
+    """Browser actions with synthetic board states. No real broker or firmware."""
+    nav = page.locator('[data-action=nav][data-id=ota]')
+    nav.click()
+    expect(page.locator("#content")).to_contain_text("OTA dinonaktifkan")
+    job = dict(room=1, board="aabbccddeeff", id="1"*32, release_id="ayukost-1.0.5", revision=2,
+               updated_at=int(time.time()), state="downloading", progress=42)
+    devices = [dict(room=1, board=job["board"], version="1.0.4", slot=1966080, activation=True, manual=False,
+                    revision="c"*64, reason="")]
+    view = dict(enabled=True, activation=True, devices=devices, jobs=[], releases=[
+        dict(release_id=job["release_id"], version="1.0.5", minimum_version="1.0.4",
+             contact_pin=-1, size=1024, sha256="d"*64, rollout="canary")])
+    writes = []
+
+    def api(route):
+        request = route.request
+        if request.method == "POST":
+            writes.append(request.post_data_json)
+            if request.url.endswith("/jobs"):
+                view["jobs"] = [job]
+            elif request.url.endswith("/activate"):
+                job.update(state="activating")
+            route.fulfill(json=job)
+        elif "/jobs/" in request.url:
+            route.fulfill(json=dict(**job, events=[dict(at=job["updated_at"], state=job["state"],
+                actor="admin", reason="activate", revision=3)]))
+        else:
+            route.fulfill(json=view)
+
+    page.route("**/api/ota**", api)
+    page.click("[data-action=otaRefresh]")
+    page.click("[data-action=otaStart]")
+    page.select_option("#otaDownload [name=release]", job["release_id"])
+    page.select_option("#otaDownload [name=room]", "1")
+    page.click("#otaDownload button.primary")
+    expect(page.locator("#otaJobs")).to_contain_text("42%")
+    for width in (360, 1440):
+        page.set_viewport_size(dict(width=width, height=900))
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    job.update(state="ready", revision=3)
+    devices[0]["manual"] = True
+    page.click("[data-action=otaRefresh]")
+    expect(page.locator("[data-action=otaActivate]")).to_be_disabled()
+    devices[0]["manual"] = False
+    page.click("[data-action=otaRefresh]")
+    page.click("[data-action=otaActivate]")
+    page.fill("#confirmOtaRoom", "2")
+    page.click("[data-action=otaConfirm]")
+    expect(page.locator("#dialog .error")).to_contain_text("belum cocok")
+    assert len(writes) == 1
+    page.fill("#confirmOtaRoom", "1")
+    page.click("[data-action=otaConfirm]")
+    expect(page.locator("#otaJobs")).to_contain_text("Menunggu boot")
+    assert writes == [dict(room=1, revision="c"*64, release_id=job["release_id"]),
+                      dict(confirm_room=1, revision=3)]
+    page.click("[data-action=otaHistory]")
+    expect(page.locator("#dialog")).to_contain_text("admin")
+    page.click("#dialog [data-action=close]")
+    page.unroute("**/api/ota**", api)
+    page.click("[data-action=nav][data-id=mqtt]")
+    print("PASS OTA disabled, download, progress, manual gate, explicit confirmation and history")
+
+
 def presence_checks(page, url):
     """Render 660 initial timeouts, then a mix of live, lost and faulty devices."""
     snapshot = page.request.get(url + "/api/mqtt").json()
@@ -409,6 +472,7 @@ def exercise(browser, url, password, temporary):
     expect(page.locator("#deviceLive .cell")).to_have_count(60)
     page.set_viewport_size({"width":1440,"height":980})
     shot("mqtt")
+    ota_checks(page)
     presence_checks(page, url)
     manual_checks(page, url)
     page.click('#deviceLive [data-id="60"][data-action="device"]')
@@ -464,6 +528,7 @@ def exercise(browser, url, password, temporary):
     click("menu")
     expect(page.locator("nav [data-id=mqtt]")).to_have_count(0)
     expect(page.locator("nav [data-id=users]")).to_have_count(0)
+    expect(page.locator("nav [data-id=ota]")).to_have_count(0)
     click("logout")
     expect(page.locator("#loginForm")).to_be_visible()
     expect(page).to_have_title("Masuk · Kos Uji")
@@ -498,7 +563,7 @@ if __name__ == "__main__":
                 except OSError:
                     time.sleep(0.15)
             with sync_playwright() as p:
-                browser = p.chromium.launch()
+                browser = p.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH"))
                 try:
                     exercise(browser, url, password, temporary)
                 finally:

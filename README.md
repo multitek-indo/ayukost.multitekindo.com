@@ -1,5 +1,7 @@
 # AyuKost
 
+**Branch uji 1.3.0-lab** · [Coba dashboard Firmware OTA tanpa ESP32](docs/OTA-MASTERPLAN.md#coba-dashboard-tanpa-papan). OTA produksi tetap nonaktif. Gunakan panduan produksi di bawah hanya dari branch rilis yang telah disetujui.
+
 **[Manual hardware control V1.2.5 · ESP32 WSS 1.0.3](docs/MANUAL-HARDWARE-CONTROL.md)** · [Status perangkat R04](docs/MQTT-STATUS-R04.md) · [Paket Arduino IDE](firmware/src/AyuKost_WSS_1.0.3_Arduino_IDE.zip)
 
 Dasbor 60 kamar × 900 VA, satu ESP32 per kamar. MQTT dua arah mendukung profil utama dan profil per kamar. Target mengikuti kalender WIB. Laporan perangkat dan target ditampilkan terpisah. Daya 900 VA adalah kapasitas nominal.
